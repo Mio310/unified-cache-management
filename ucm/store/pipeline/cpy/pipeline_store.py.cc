@@ -281,11 +281,11 @@ public:
         }
         return result;
     }
-    std::unordered_map<std::string, double> PolicySnapshot()
+    Cache2::SessionEvents::PolicyMetrics PolicySnapshot()
     {
-        auto metrics = SessionControl().PolicySnapshot();
-        if (!metrics) { ThrowError(metrics.Error()); }
-        return std::move(metrics).Value();
+        Cache2::SessionEvents::PolicyMetrics metrics;
+        ThrowIfFailed(SessionControl().PolicySnapshot(metrics));
+        return metrics;
     }
     uint64_t OpenSession()
     {

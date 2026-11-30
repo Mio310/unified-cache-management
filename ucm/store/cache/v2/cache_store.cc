@@ -95,14 +95,10 @@ public:
         auto* metadata = bufferMgr_.GetTransBuffer()->SessionMetadata();
         return metadata ? SessionStatus(metadata->Observe(token, blocks)) : Status::Unsupported();
     }
-    Expected<TailMetadata::PolicyMetrics> PolicySnapshot() override
+    Status PolicySnapshot(PolicyMetrics& metrics) override
     {
         auto* metadata = bufferMgr_.GetTransBuffer()->SessionMetadata();
-        if (!metadata) { return Status::Unsupported(); }
-        TailMetadata::PolicyMetrics metrics;
-        auto status = SessionStatus(metadata->Snapshot(metrics));
-        if (status.Failure()) { return status; }
-        return metrics;
+        return metadata ? SessionStatus(metadata->Snapshot(metrics)) : Status::Unsupported();
     }
     Status CompleteSession(uint64_t token) override
     {
