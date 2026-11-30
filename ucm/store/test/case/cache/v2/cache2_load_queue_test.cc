@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <map>
@@ -100,6 +101,9 @@ public:
         // alias, so it mirrors the CPU address.
         void* HostMappedData() { return Data(); }
         SlotState GetState() const { return buf_->SlotStateOf(slotIdx_); }
+        void TraceLoad(bool, uint64_t) {}
+        void TraceSlot(UC::Cache2::PolicyEvent::Kind, uint64_t) {}
+        void MarkPersisted() {}
         void MarkReady()
         {
             if (!owner_) { return; }
@@ -112,6 +116,7 @@ public:
             buf_->SetSlotStateByIdx(slotIdx_, SlotState::Failed);
             buf_->markedFailed_.fetch_add(1, std::memory_order_relaxed);
         }
+        void Quarantine() { buf_->quarantined_.fetch_add(1, std::memory_order_relaxed); }
 
     private:
         FakeBuffer* buf_{nullptr};
@@ -150,6 +155,22 @@ public:
         slots_.emplace(key, slotIdx);
         return Handle{this, slotIdx, true, HostAccessibleOf(key)};
     }
+    UC::Expected<Handle> GetUntil(const UC::Detail::BlockId& blockId, size_t offset,
+                                  std::chrono::steady_clock::time_point deadline,
+                                  const std::atomic_bool& cancelled, bool allowReserved = false,
+                                  size_t preferredRank = UC::Cache2::kInvalid)
+    {
+        if (onGetDeadline) {
+            auto status = onGetDeadline(offset, deadline, cancelled);
+            if (status.Failure()) { return status; }
+        }
+        if (onGetUntil) {
+            auto status = onGetUntil(offset, cancelled);
+            if (status.Failure()) { return status; }
+        }
+        if (cancelled.load()) { return UC::Status::Retry(); }
+        return Get(blockId, offset, allowReserved, preferredRank);
+    }
     void Prealloc(const UC::Detail::BlockId& blockId, size_t offset, bool allowReserved = false,
                   size_t preferredRank = UC::Cache2::kInvalid)
     {
@@ -176,10 +197,14 @@ public:
     size_t LiveHandles() const { return liveHandles_.load(std::memory_order_relaxed); }
     size_t MarkedReady() const { return markedReady_.load(std::memory_order_relaxed); }
     size_t MarkedFailed() const { return markedFailed_.load(std::memory_order_relaxed); }
+    size_t Quarantined() const { return quarantined_.load(std::memory_order_relaxed); }
     size_t SegmentOf(size_t slotIdx) const { return slotSegments_[slotIdx]; }
     const std::vector<GetCall>& GetCalls() const { return getCalls_; }
     const std::vector<PreallocCall>& PreallocCalls() const { return preallocCalls_; }
     std::function<void(size_t)> onGetState;
+    std::function<UC::Status(size_t, const std::atomic_bool&)> onGetUntil;
+    std::function<UC::Status(size_t, std::chrono::steady_clock::time_point,
+                             const std::atomic_bool&)> onGetDeadline;
 
 private:
     SlotState SlotStateOf(size_t slotIdx)
@@ -201,6 +226,7 @@ private:
     std::atomic<size_t> liveHandles_{0};
     std::atomic<size_t> markedReady_{0};
     std::atomic<size_t> markedFailed_{0};
+    std::atomic<size_t> quarantined_{0};
     std::vector<GetCall> getCalls_{};
     std::vector<PreallocCall> preallocCalls_{};
 };
@@ -279,6 +305,23 @@ public:
 
 using TestedQueue = UC::Cache2::LoadQ<FakeBuffer, FakeStream>;
 
+TEST(UCCache2HitWindowTest, SnapshotResetsAndEmptyWindowHasNoRate)
+{
+    UC::Cache2::DramHitWindow window;
+    EXPECT_FALSE(window.Take().HitRate().has_value());
+    window.Add(3, 4);
+    window.Add(1, 2);
+    const auto snapshot = window.Take();
+    EXPECT_EQ(snapshot.hits, 4);
+    EXPECT_EQ(snapshot.loads, 6);
+    ASSERT_TRUE(snapshot.HitRate().has_value());
+    EXPECT_DOUBLE_EQ(*snapshot.HitRate(), 100.0 * 4.0 / 6.0);
+    const auto empty = window.Take();
+    EXPECT_EQ(empty.hits, 0);
+    EXPECT_EQ(empty.loads, 0);
+    EXPECT_FALSE(empty.HitRate().has_value());
+}
+
 UC::Detail::TaskHandle NextBackendHandle()
 {
     static std::atomic<UC::Detail::TaskHandle> next{1};
@@ -332,6 +375,8 @@ protected:
         UC::Metrics::CreateStats("cache_load_shards_total", "counter");
         UC::Metrics::CreateStats("cache_load_wait_shards_total", "counter");
         UC::Metrics::CreateStats("cache_load_success_shards_total", "counter");
+        UC::Metrics::CreateStats("cache_dram_hit_shards_total", "counter");
+        UC::Metrics::CreateStats("cache_dram_load_shards_total", "counter");
         UC::Metrics::CreateStats("cache_posix_load_success_shards_total", "counter");
         UC::Metrics::CreateStats("cache_load_failed_shards_total", "counter");
         UC::Metrics::CreateStats("cache_load_queue_full_total", "counter");
@@ -383,6 +428,27 @@ TEST_F(UCCache2LoadQueueTest, SetupPassesStreamParams)
     EXPECT_EQ(FakeStream::setupCalls.load(), 1);
     EXPECT_EQ(FakeStream::lastDeviceId.load(), 0);
     EXPECT_EQ(FakeStream::lastStreamNumber.load(), 2);
+}
+
+TEST_F(UCCache2LoadQueueTest, CloseDoesNotWaitForStatsInterval)
+{
+    const auto start = std::chrono::steady_clock::now();
+    loadQ_.Close();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
+TEST_F(UCCache2LoadQueueTest, FailedDeviceSyncDoesNotCountAsSuccessfulLoad)
+{
+    const auto block = TypesHelper::MakeBlockIdRandomly();
+    buffer_.SetExisting(block);
+    FakeStream::onSync = [] { return UC::Status::Error(); };
+    auto [task, waiter] = SubmitOne(MakeDesc(block));
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    const auto stats = UC::Metrics::GetAllStatsAndClear();
+    const auto& counters = std::get<0>(stats);
+    EXPECT_EQ(counters.count("cache_dram_hit_shards_total"), 0u);
+    EXPECT_EQ(counters.count("cache_dram_load_shards_total"), 0u);
 }
 
 TEST_F(UCCache2LoadQueueTest, PrerequisiteWaitPrecedesAllH2dShards)
@@ -484,6 +550,8 @@ TEST_F(UCCache2LoadQueueTest, LoadCacheHitSkipsBackend)
     EXPECT_EQ(counters.at("cache_posix_load_success_shards_total"), 0);
     EXPECT_EQ(counters.at("cache_load_shards_total"), 1);
     EXPECT_EQ(counters.at("cache_load_wait_shards_total"), 0);
+    EXPECT_EQ(counters.at("cache_dram_hit_shards_total"), 1);
+    EXPECT_EQ(counters.at("cache_dram_load_shards_total"), 1);
     EXPECT_TRUE(AwaitTrue([this] { return buffer_.LiveHandles() == 0; }));
 }
 
@@ -523,6 +591,8 @@ TEST_F(UCCache2LoadQueueTest, LoadMissSubmitsBackendAndH2d)
     EXPECT_EQ(counters.at("cache_load_wait_shards_total"), 1);
     EXPECT_EQ(counters.at("cache_posix_load_success_shards_total"), 1);
     EXPECT_EQ(counters.at("cache_load_success_shards_total"), 0);
+    EXPECT_EQ(counters.at("cache_dram_hit_shards_total"), 0);
+    EXPECT_EQ(counters.at("cache_dram_load_shards_total"), 1);
 }
 
 TEST_F(UCCache2LoadQueueTest, LoadNonOwnerWaitsForSlotReady)
@@ -543,6 +613,10 @@ TEST_F(UCCache2LoadQueueTest, LoadNonOwnerWaitsForSlotReady)
     EXPECT_EQ(FakeStream::scatters[0].src, gSlotBase + slotIdx * kShardSize);
     EXPECT_EQ(buffer_.MarkedReady(), 0);
     EXPECT_EQ(buffer_.MarkedFailed(), 0);
+    auto stats = UC::Metrics::GetAllStatsAndClear();
+    const auto& counters = std::get<0>(stats);
+    EXPECT_EQ(counters.at("cache_dram_hit_shards_total"), 0);
+    EXPECT_EQ(counters.at("cache_dram_load_shards_total"), 1);
 }
 
 TEST_F(UCCache2LoadQueueTest, LoadHostInaccessibleHitUsesD2d)
@@ -612,6 +686,39 @@ TEST_F(UCCache2LoadQueueTest, LoadFailsWhenBackendSubmitFails)
     EXPECT_EQ(counters.at("cache_load_failed_shards_total"), 1);
 }
 
+TEST_F(UCCache2LoadQueueTest, LaterSubmitFailureWaitsForEarlierBackendRead)
+{
+    const auto block = TypesHelper::MakeBlockIdRandomly();
+    const auto backendHandle = NextBackendHandle();
+    std::promise<void> releaseRead;
+    auto released = releaseRead.get_future().share();
+    std::atomic_bool waitStarted{false};
+    std::atomic_bool secondSubmitFailed{false};
+    EXPECT_CALL(backend_, Load)
+        .WillOnce(testing::Return(
+            UC::Expected<UC::Detail::TaskHandle>(UC::Detail::TaskHandle{backendHandle})))
+        .WillOnce(testing::Invoke([&](UC::Detail::TaskDesc) {
+            secondSubmitFailed.store(true);
+            return UC::Expected<UC::Detail::TaskHandle>(UC::Status::Error("submit failure"));
+        }));
+    EXPECT_CALL(backend_, Wait(backendHandle)).WillOnce(testing::Invoke([&](auto) {
+        waitStarted.store(true);
+        released.wait();
+        return UC::Status::OK();
+    }));
+    auto desc = MakeDesc(block);
+    desc.push_back({block, 1, {reinterpret_cast<void*>(0x2000)}});
+    auto [task, waiter] = SubmitOne(std::move(desc));
+    const bool started = AwaitTrue([&] { return waitStarted.load() && secondSubmitFailed.load(); });
+    EXPECT_TRUE(started);
+    EXPECT_FALSE(waiter->WaitFor(50));
+    EXPECT_GE(buffer_.LiveHandles(), 1);
+    releaseRead.set_value();
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_TRUE(AwaitTrue([this] { return buffer_.LiveHandles() == 0; }));
+}
+
 TEST_F(UCCache2LoadQueueTest, LoadFailsWhenBackendWaitFails)
 {
     const auto block = TypesHelper::MakeBlockIdRandomly();
@@ -651,7 +758,7 @@ TEST_F(UCCache2LoadQueueTest, LoadFailsWhenScatterFails)
     EXPECT_TRUE(failureSet_.Contains(task->id));
     EXPECT_EQ(buffer_.MarkedReady(), 1);
     EXPECT_EQ(FakeStream::scatters.size(), 1);
-    EXPECT_EQ(FakeStream::syncs.load(), 0);
+    EXPECT_EQ(FakeStream::syncs.load(), 1);
     auto stats = UC::Metrics::GetAllStatsAndClear();
     const auto& counters = std::get<0>(stats);
     EXPECT_EQ(counters.at("cache_h2d_errors_total"), 1);
@@ -674,7 +781,8 @@ TEST_F(UCCache2LoadQueueTest, LoadFailsWhenSyncFails)
     ASSERT_TRUE(waiter->WaitFor(kWaitMs));
     EXPECT_TRUE(failureSet_.Contains(task->id));
     EXPECT_EQ(FakeStream::scatters.size(), 1);
-    EXPECT_EQ(FakeStream::syncs.load(), 1);
+    EXPECT_EQ(FakeStream::syncs.load(), 2);
+    EXPECT_EQ(buffer_.Quarantined(), 1u);
     auto stats = UC::Metrics::GetAllStatsAndClear();
     const auto& counters = std::get<0>(stats);
     EXPECT_EQ(counters.at("cache_h2d_errors_total"), 1);
@@ -932,6 +1040,194 @@ TEST_F(UCCache2LoadQueueTest, CloseFailsPendingTasksWhenStreamSetupFailed)
         EXPECT_TRUE(waiter->WaitFor(kWaitMs));
         EXPECT_TRUE(failureSet_.Contains(task->id));
     }
+}
+
+TEST_F(UCCache2LoadQueueTest, CloseDrainsRunningQueueWhileDispatcherIsActive)
+{
+    TestedQueue loadQ;
+    auto config = config_;
+    config.runningQueueDepth = 2;
+    ASSERT_TRUE(loadQ.Setup(config, &failureSet_, &buffer_).Success());
+    const auto block = TypesHelper::MakeBlockIdRandomly();
+    buffer_.SetExisting(block, SlotState::Loading, 0);
+    for (size_t i = 1; i < 5; ++i) { buffer_.SetExisting(block, SlotState::Ready, i); }
+    std::atomic_bool polling{false};
+    buffer_.onGetState = [&](size_t slot) {
+        if (slot == 0) { polling.store(true); }
+    };
+    auto desc = MakeDesc(block);
+    for (size_t i = 1; i < 5; ++i) {
+        desc.push_back({block, i, {reinterpret_cast<void*>(0x1000 + i * kShardSize)}});
+    }
+    auto task = std::make_shared<Task>(Task::Type::LOAD, std::move(desc));
+    auto waiter = std::make_shared<UC::Latch>();
+    loadQ.Submit(task, waiter);
+    EXPECT_TRUE(AwaitTrue([&] { return polling.load(); }));
+    loadQ.Close();
+    EXPECT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_TRUE(AwaitTrue([this] { return buffer_.LiveHandles() == 0; }));
+    buffer_.onGetState = nullptr;
+}
+
+TEST_F(UCCache2LoadQueueTest, CloseCancelsSlotAcquisition)
+{
+    TestedQueue loadQ;
+    ASSERT_TRUE(loadQ.Setup(config_, &failureSet_, &buffer_).Success());
+    std::atomic_bool acquiring{false};
+    buffer_.onGetUntil = [&](size_t, const std::atomic_bool& cancelled) {
+        acquiring.store(true);
+        while (!cancelled.load()) { std::this_thread::yield(); }
+        return UC::Status::Retry();
+    };
+    auto task = std::make_shared<Task>(Task::Type::LOAD,
+                                       MakeDesc(TypesHelper::MakeBlockIdRandomly()));
+    auto waiter = std::make_shared<UC::Latch>();
+    loadQ.Submit(task, waiter);
+    EXPECT_TRUE(AwaitTrue([&] { return acquiring.load(); }));
+    loadQ.Close();
+    EXPECT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    buffer_.onGetUntil = nullptr;
+}
+
+TEST_F(UCCache2LoadQueueTest, TaskCancellationDrainsEarlierBackendRead)
+{
+    const auto block = TypesHelper::MakeBlockIdRandomly();
+    const auto backendHandle = NextBackendHandle();
+    std::promise<void> releaseRead;
+    auto released = releaseRead.get_future().share();
+    std::atomic_bool readStarted{false};
+    std::atomic_bool acquiringSecond{false};
+    buffer_.onGetUntil = [&](size_t offset, const std::atomic_bool& cancelled) {
+        if (offset == 1) {
+            acquiringSecond.store(true);
+            while (!cancelled.load()) { std::this_thread::yield(); }
+            return UC::Status::Retry();
+        }
+        return UC::Status::OK();
+    };
+    EXPECT_CALL(backend_, Load).WillOnce(testing::Invoke([&](UC::Detail::TaskDesc) {
+        return UC::Expected<UC::Detail::TaskHandle>(UC::Detail::TaskHandle{backendHandle});
+    }));
+    EXPECT_CALL(backend_, Wait(backendHandle)).WillOnce(testing::Invoke([&](auto) {
+        readStarted.store(true);
+        released.wait();
+        return UC::Status::OK();
+    }));
+    auto desc = MakeDesc(block);
+    desc.push_back({block, 1, {reinterpret_cast<void*>(0x2000)}});
+    auto [task, waiter] = SubmitOne(std::move(desc));
+    EXPECT_TRUE(AwaitTrue([&] { return acquiringSecond.load() && readStarted.load(); }));
+    task->cancelled.store(true);
+    EXPECT_FALSE(waiter->WaitFor(50));
+    EXPECT_GE(buffer_.LiveHandles(), 1);
+    releaseRead.set_value();
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_TRUE(AwaitTrue([this] { return buffer_.LiveHandles() == 0; }));
+    buffer_.onGetUntil = nullptr;
+}
+
+TEST_F(UCCache2LoadQueueTest, SlotTimeoutDrainsPendingCopiesBeforeReleasingHandles)
+{
+    TestedQueue queue;
+    config_.timeoutMs = 500;
+    ASSERT_TRUE(queue.Setup(config_, &failureSet_, &buffer_).Success());
+    const auto block = TypesHelper::MakeBlockIdRandomly();
+    buffer_.SetExisting(block);
+    std::atomic_bool scattered{false};
+    std::atomic_bool syncStarted{false};
+    std::atomic_bool bounded{false};
+    std::promise<void> releaseSync;
+    auto released = releaseSync.get_future().share();
+    FakeStream::onScatter = [&](const FakeStream::ScatterCall&) {
+        scattered.store(true);
+        return UC::Status::OK();
+    };
+    FakeStream::onSync = [&] {
+        syncStarted.store(true);
+        released.wait();
+        return UC::Status::OK();
+    };
+    buffer_.onGetDeadline = [&](size_t offset, auto deadline, const std::atomic_bool&) {
+        if (offset == 0) { return UC::Status::OK(); }
+        const auto now = std::chrono::steady_clock::now();
+        bounded.store(deadline <= now + std::chrono::seconds(2));
+        if (!bounded.load()) { return UC::Status::Error(); }
+        while (std::chrono::steady_clock::now() < deadline) { std::this_thread::yield(); }
+        return UC::Status::Timeout();
+    };
+    auto desc = MakeDesc(block);
+    desc.push_back({block, 1, {reinterpret_cast<void*>(0x2000)}});
+    auto task = std::make_shared<Task>(Task::Type::LOAD, std::move(desc));
+    auto waiter = std::make_shared<UC::Latch>();
+    queue.Submit(task, waiter);
+    EXPECT_TRUE(AwaitTrue([&] { return scattered.load() && syncStarted.load(); }));
+    EXPECT_TRUE(bounded.load());
+    EXPECT_FALSE(waiter->WaitFor(20));
+    EXPECT_GE(buffer_.LiveHandles(), 1);
+    releaseSync.set_value();
+    EXPECT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_EQ(task->FailureStatus(), UC::Status::Timeout());
+    EXPECT_TRUE(AwaitTrue([this] { return buffer_.LiveHandles() == 0; }));
+    queue.Close();
+    buffer_.onGetDeadline = nullptr;
+    FakeStream::onScatter = nullptr;
+    FakeStream::onSync = nullptr;
+}
+
+TEST_F(UCCache2LoadQueueTest, EmptyLoadCompletesWithoutWaitingForAShard)
+{
+    auto [task, waiter] = SubmitOne(UC::Detail::TaskDesc{});
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_FALSE(failureSet_.Contains(task->id));
+    EXPECT_EQ(buffer_.LiveHandles(), 0u);
+}
+
+TEST_F(UCCache2LoadQueueTest, UnfinishedForeignSlotTimesOutWithoutExplicitWaitCancellation)
+{
+    TestedQueue queue;
+    config_.timeoutMs = 50;
+    ASSERT_TRUE(queue.Setup(config_, &failureSet_, &buffer_).Success());
+    const auto block = TypesHelper::MakeBlockIdRandomly();
+    buffer_.SetExisting(block, SlotState::Loading);
+    auto task = std::make_shared<Task>(Task::Type::LOAD, MakeDesc(block));
+    auto waiter = std::make_shared<UC::Latch>();
+    queue.Submit(task, waiter);
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_EQ(task->FailureStatus(), UC::Status::Timeout());
+    EXPECT_TRUE(AwaitTrue([this] { return buffer_.LiveHandles() == 0; }));
+}
+
+TEST_F(UCCache2LoadQueueTest, ConcurrentSubmitAndCloseCompleteEveryWaiter)
+{
+    TestedQueue loadQ;
+    ASSERT_TRUE(loadQ.Setup(config_, &failureSet_, &buffer_).Success());
+    const auto block = TypesHelper::MakeBlockIdRandomly();
+    buffer_.SetExisting(block);
+    std::atomic_bool started{false};
+    std::vector<std::pair<TaskPtr, WaiterPtr>> tasks;
+    std::thread producer([&] {
+        started.store(true);
+        for (size_t i = 0; i < 100; ++i) {
+            auto task = std::make_shared<Task>(Task::Type::LOAD, MakeDesc(block));
+            auto waiter = std::make_shared<UC::Latch>();
+            loadQ.Submit(task, waiter);
+            tasks.emplace_back(std::move(task), std::move(waiter));
+        }
+    });
+    EXPECT_TRUE(AwaitTrue([&] { return started.load(); }));
+    loadQ.Close();
+    producer.join();
+    for (auto& [task, waiter] : tasks) { EXPECT_TRUE(waiter->WaitFor(kWaitMs)); }
+    auto afterClose = std::make_shared<Task>(Task::Type::LOAD, MakeDesc(block));
+    auto waiter = std::make_shared<UC::Latch>();
+    loadQ.Submit(afterClose, waiter);
+    EXPECT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(afterClose->id));
 }
 
 TEST_F(UCCache2LoadQueueTest, LoadWithoutBackendCacheHit)

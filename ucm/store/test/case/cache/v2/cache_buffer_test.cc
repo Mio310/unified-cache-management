@@ -21,6 +21,7 @@
 namespace UC::Cache2 {
 
 struct BufferTestAccess {
+    static void RequirePersistence(Buffer& buffer) { buffer.requirePersisted_ = true; }
     static size_t TotalSize(size_t bucketCount, size_t lockCount, size_t slotCount)
     {
         return CtrlLayout::TotalSize(bucketCount, lockCount, slotCount);
@@ -85,12 +86,49 @@ struct BufferTestAccess {
 
     static CtrlLayout& Layout(Buffer& buffer) { return buffer.ctrl_.Layout(); }
 
+    static size_t UsedSlots(Buffer& buffer)
+    {
+        return buffer.ctrl_.Layout().Hdr()->usedSlots.load(std::memory_order_relaxed);
+    }
+
+    static void ReportCapacityStats(Buffer& buffer) { buffer.ReportCapacityStats(); }
+
+    static void RegisterMetricsDomain(Buffer& buffer, const std::string& id)
+    {
+        buffer.metricsDomainId_ = id;
+        Buffer::Reporter().Add(&buffer);
+        buffer.metricsRegistered_ = true;
+    }
+
+    static void UnregisterMetricsDomain(Buffer& buffer)
+    {
+        Buffer::Reporter().Remove(&buffer);
+        buffer.metricsRegistered_ = false;
+    }
+
+    static std::pair<double, double> CapacitySnapshot() { return Buffer::Reporter().Snapshot(); }
+
     static size_t BucketOf(Buffer& buffer, const Detail::BlockId& blockId, size_t offset = 0)
     {
         return buffer.HashKey(blockId, offset);
     }
 
     static void SetShardsPerBlock(Buffer& buffer, size_t count) { buffer.shardsPerBlock_ = count; }
+
+    static void SetTail(Buffer& buffer, void* memory)
+    {
+        buffer.tail_ = std::make_unique<TailMetadata>(memory);
+    }
+    static void SetRelationTimeout(Buffer& buffer, size_t timeoutMs)
+    {
+        buffer.relationWaitTimeoutMs_ = timeoutMs;
+    }
+    static void SetRelationLimits(Buffer& buffer, size_t blocks, size_t batches)
+    {
+        auto* header = buffer.ctrl_.Layout().Hdr();
+        header->tailMaxBatchBlocks = blocks;
+        header->tailMaxInflightBatches = batches;
+    }
 
     static size_t FindSlot(Buffer& buffer, const Detail::BlockId& blockId, size_t offset)
     {
@@ -134,6 +172,575 @@ protected:
 
     void TearDown() override { ::operator delete(memory_, std::align_val_t{64}); }
 };
+
+TEST_F(Cache2BufferTest, GetUntilReturnsPinnedHandleOnSuccess)
+{
+    std::atomic_bool cancelled{false};
+    const auto block = MakeBlockId(10000);
+    auto result = buffer_.GetUntil(block, 0, std::chrono::steady_clock::now() +
+                                               std::chrono::seconds(1), cancelled);
+    ASSERT_TRUE(result.HasValue());
+    auto handle = std::move(result).Value();
+    EXPECT_TRUE(handle.Owner());
+    EXPECT_EQ(BufferTestAccess::ReferenceCount(buffer_, block, 0), 1u);
+    handle.MarkReady();
+    auto hit = buffer_.GetUntil(block, 0, std::chrono::steady_clock::now() +
+                                            std::chrono::seconds(1), cancelled);
+    ASSERT_TRUE(hit.HasValue());
+    EXPECT_FALSE(hit.Value().Owner());
+    EXPECT_EQ(BufferTestAccess::ReferenceCount(buffer_, block, 0), 2u);
+}
+
+TEST_F(Cache2BufferTest, QuarantineKeepsPinAndRejectsSubsequentHits)
+{
+    const auto block = MakeBlockId(10002);
+    {
+        auto handle = buffer_.Get(block, 0);
+        EXPECT_EQ(BufferTestAccess::ReferenceCount(buffer_, block, 0), 1u);
+        handle.Quarantine();
+        handle.Quarantine();
+    }
+    EXPECT_EQ(BufferTestAccess::ReferenceCount(buffer_, block, 0), 1u);
+    EXPECT_FALSE(buffer_.Exist(block, 0));
+    std::atomic_bool cancelled{false};
+    auto hit = buffer_.GetUntil(block, 0, std::chrono::steady_clock::now() +
+                                           std::chrono::milliseconds(10), cancelled);
+    EXPECT_FALSE(hit.HasValue());
+    EXPECT_EQ(hit.Error(), Status::Timeout());
+}
+
+TEST_F(Cache2BufferTest, WholeBlockClaimRollsBackPinsAndFailedCommit)
+{
+    Metrics::SetUp();
+    Metrics::CreateStats("cache_dram_evicted_bytes_total", "counter");
+    Metrics::GetAllStatsAndClear();
+    const auto block = MakeBlockId(10003);
+    auto& layout = BufferTestAccess::Layout(buffer_);
+    auto* firstLock = layout.LockOf(BufferTestAccess::BucketOf(buffer_, block, 0));
+    size_t otherOffset = 1;
+    while (otherOffset < 10000 &&
+           layout.LockOf(BufferTestAccess::BucketOf(buffer_, block, otherOffset)) != firstLock) {
+        ++otherOffset;
+    }
+    ASSERT_LT(otherOffset, 10000u);
+    size_t firstSlot;
+    {
+        auto first = buffer_.Get(block, 0);
+        firstSlot = first.SlotIndex();
+        first.MarkReady();
+    }
+    auto second = buffer_.Get(block, otherOffset);
+    const auto secondSlot = second.SlotIndex();
+    second.MarkReady();
+    std::optional<Buffer::Handle> pin(std::move(second));
+    const std::vector<Buffer::EvictionSlot> slots{{secondSlot, otherOffset}, {firstSlot, 0}};
+    bool called = false;
+    auto commit = [&] { called = true; return Status::OK(); };
+    EXPECT_EQ(buffer_.TryEvictSlots(block, slots, commit), Status::Retry());
+    EXPECT_FALSE(called);
+    EXPECT_EQ(BufferTestAccess::ReferenceCount(buffer_, block, 0), 0u);
+    EXPECT_EQ(BufferTestAccess::ReferenceCount(buffer_, block, otherOffset), 1u);
+    EXPECT_EQ(BufferTestAccess::UsedSlots(buffer_), 2u);
+
+    pin.reset();
+    EXPECT_EQ(buffer_.TryEvictSlots(block, {{firstSlot, otherOffset}, {secondSlot, 0}}, commit),
+              Status::Retry());
+    EXPECT_FALSE(called);
+    EXPECT_EQ(buffer_.TryEvictSlots(block, slots, [] { return Status::NoSpace(); }),
+              Status::NoSpace());
+    EXPECT_TRUE(buffer_.Exist(block, 0));
+    EXPECT_TRUE(buffer_.Exist(block, otherOffset));
+    EXPECT_EQ(BufferTestAccess::UsedSlots(buffer_), 2u);
+    auto before = Metrics::GetAllStatsAndClear();
+    EXPECT_EQ(std::get<0>(before).count("cache_dram_evicted_bytes_total"), 0u);
+
+    EXPECT_TRUE(buffer_.TryEvictSlots(block, slots, commit).Success());
+    EXPECT_TRUE(called);
+    EXPECT_FALSE(buffer_.Exist(block, 0));
+    EXPECT_FALSE(buffer_.Exist(block, otherOffset));
+    EXPECT_EQ(BufferTestAccess::UsedSlots(buffer_), 0u);
+    auto after = Metrics::GetAllStatsAndClear();
+    EXPECT_EQ(std::get<0>(after).at("cache_dram_evicted_bytes_total"), 8192);
+}
+
+TEST(Cache2TailBufferTest, PinnedLeafBlocksEvictionUntilReleased)
+{
+    constexpr size_t slots = 2, buckets = 8, locks = 4;
+    const auto controlBytes = BufferTestAccess::TotalSize(buckets, locks, slots);
+    auto* control = ::operator new(controlBytes, std::align_val_t{64});
+    const auto tailBytes = TailMetadata::Bytes(8, 8, 8);
+    auto* tail = ::operator new(tailBytes, std::align_val_t{64});
+    ASSERT_TRUE(TailMetadata::Initialize(tail, tailBytes, 8, 8, 8));
+    {
+        Buffer buffer;
+        BufferTestAccess::Init(buffer, control, 1, slots, buckets, locks);
+        BufferTestAccess::SetTail(buffer, tail);
+        const auto a = MakeBlockId(1), b = MakeBlockId(2), c = MakeBlockId(3);
+        Detail::TaskDesc desc;
+        desc.push_back({a, 0, {}});
+        desc.push_back({b, 0, {}});
+        desc.push_back({c, 0, {}});
+        desc.blockRelations = {{a, {}, true}, {b, a, false}, {c, b, false}};
+        auto relations = buffer.RegisterRelations(desc);
+        ASSERT_TRUE(relations.HasValue());
+        auto token = std::move(relations).Value();
+        (void)token;
+        std::atomic_bool cancelled{false};
+        const auto get = [&](const Detail::BlockId& id, size_t ms) {
+            return buffer.GetUntil(id, 0, std::chrono::steady_clock::now() +
+                                            std::chrono::milliseconds(ms), cancelled);
+        };
+        {
+            auto first = get(a, 1000);
+            ASSERT_TRUE(first.HasValue());
+            first.Value().MarkReady();
+        }
+        auto second = get(b, 1000);
+        ASSERT_TRUE(second.HasValue());
+        std::optional<Buffer::Handle> pinned(std::move(second).Value());
+        pinned->MarkReady();
+        auto blocked = get(c, 20);
+        ASSERT_FALSE(blocked.HasValue());
+        EXPECT_EQ(blocked.Error(), Status::Timeout());
+        EXPECT_TRUE(buffer.Exist(a, 0));
+        EXPECT_TRUE(buffer.Exist(b, 0));
+        pinned.reset();
+        auto inserted = get(c, 1000);
+        ASSERT_TRUE(inserted.HasValue());
+        inserted.Value().MarkReady();
+        EXPECT_TRUE(buffer.Exist(a, 0));
+        EXPECT_FALSE(buffer.Exist(b, 0));
+        EXPECT_TRUE(buffer.Exist(c, 0));
+        EXPECT_EQ(BufferTestAccess::UsedSlots(buffer), 2u);
+    }
+    ::operator delete(tail, std::align_val_t{64});
+    ::operator delete(control, std::align_val_t{64});
+}
+
+TEST_F(Cache2BufferTest, ReadyShardRequiresSuccessfulPersistenceBeforeClaim)
+{
+    BufferTestAccess::RequirePersistence(buffer_);
+    const auto block = MakeBlockId(9);
+    std::vector<Buffer::EvictionSlot> slots;
+    {
+        auto handle = buffer_.Get(block, 0);
+        slots.push_back({handle.SlotIndex(), 0});
+        handle.MarkReady();
+    }
+    bool committed = false;
+    auto commit = [&] { committed = true; return Status::OK(); };
+    EXPECT_TRUE(buffer_.TryEvictSlots(block, slots, commit).Failure());
+    EXPECT_FALSE(committed);
+    {
+        auto handle = buffer_.Get(block, 0);
+        handle.MarkPersisted();
+        EXPECT_TRUE(buffer_.TryEvictSlots(block, slots, commit).Failure());
+    }
+    EXPECT_TRUE(buffer_.TryEvictSlots(block, slots, commit).Success());
+    EXPECT_TRUE(committed);
+}
+
+TEST(Cache2TailBufferTest, ScopePressureEvictsPersistedEndedPrivateLeaf)
+{
+    constexpr size_t slots = 3, buckets = 8, locks = 4, entries = 16;
+    const auto controlBytes = BufferTestAccess::TotalSize(buckets, locks, slots);
+    const auto tailBytes = TailMetadata::Bytes(8, 4, 8, entries);
+    std::vector<std::max_align_t> tail((tailBytes + sizeof(std::max_align_t) - 1) /
+                                      sizeof(std::max_align_t));
+    auto* control = ::operator new(controlBytes, std::align_val_t{64});
+    ASSERT_TRUE(TailMetadata::Initialize(tail.data(), tailBytes, 8, 4, 8,
+                                         LeafPolicy::Scope, entries));
+    {
+        Buffer buffer;
+        BufferTestAccess::Init(buffer, control, 1, slots, buckets, locks);
+        BufferTestAccess::SetTail(buffer, tail.data());
+        BufferTestAccess::RequirePersistence(buffer);
+        std::atomic_bool cancelled{false};
+        const auto insert = [&](const Detail::BlockId& id) {
+            Detail::TaskDesc desc;
+            desc.push_back({id, 0, {}});
+            desc.blockRelations = {{id, {}, true}};
+            auto relations = buffer.RegisterRelations(desc);
+            ASSERT_TRUE(relations.HasValue());
+            auto slot = buffer.GetUntil(id, 0, std::chrono::steady_clock::now() +
+                                               std::chrono::seconds(1), cancelled);
+            ASSERT_TRUE(slot.HasValue());
+            slot.Value().MarkReady();
+            slot.Value().MarkPersisted();
+        };
+        const auto hot = MakeBlockId(21), live = MakeBlockId(22);
+        const auto ended = MakeBlockId(23), incoming = MakeBlockId(24);
+        insert(hot);
+        insert(live);
+        insert(ended);
+        auto& metadata = *buffer.SessionMetadata();
+        uint64_t active = 0;
+        ASSERT_EQ(metadata.OpenSession(active), TailMetadata::Result::Ok);
+        ASSERT_EQ(metadata.Observe(active, {live}), TailMetadata::Result::Ok);
+        for (size_t i = 0; i < 3; ++i) {
+            uint64_t token = 0;
+            ASSERT_EQ(metadata.OpenSession(token), TailMetadata::Result::Ok);
+            ASSERT_EQ(metadata.Observe(token, {hot}), TailMetadata::Result::Ok);
+            if (i == 0) { ASSERT_EQ(metadata.Observe(token, {ended}), TailMetadata::Result::Ok); }
+            ASSERT_EQ(metadata.CompleteSession(token), TailMetadata::Result::Ok);
+        }
+        insert(incoming);
+        EXPECT_TRUE(buffer.Exist(hot, 0));
+        EXPECT_TRUE(buffer.Exist(live, 0));
+        EXPECT_FALSE(buffer.Exist(ended, 0));
+        EXPECT_TRUE(buffer.Exist(incoming, 0));
+        EXPECT_EQ(BufferTestAccess::UsedSlots(buffer), slots);
+    }
+    ::operator delete(control, std::align_val_t{64});
+}
+
+TEST(Cache2TailBufferTest, RegistrationFailureRollsBackAndMissingRelationsAreRejected)
+{
+    constexpr size_t slots = 2, buckets = 8, locks = 4;
+    const auto controlBytes = BufferTestAccess::TotalSize(buckets, locks, slots);
+    auto* control = ::operator new(controlBytes, std::align_val_t{64});
+    const auto tailBytes = TailMetadata::Bytes(1, 2, 2);
+    auto* tail = ::operator new(tailBytes, std::align_val_t{64});
+    ASSERT_TRUE(TailMetadata::Initialize(tail, tailBytes, 1, 2, 2));
+    {
+        Buffer buffer;
+        BufferTestAccess::Init(buffer, control, 1, slots, buckets, locks);
+        BufferTestAccess::SetTail(buffer, tail);
+        const auto a = MakeBlockId(10), b = MakeBlockId(11);
+        Detail::TaskDesc desc;
+        desc.push_back({a, 0, {}});
+        auto missing = buffer.RegisterRelations(desc);
+        ASSERT_FALSE(missing.HasValue());
+        EXPECT_EQ(missing.Error(), Status::InvalidParam());
+        desc.blockRelations = {{a, {}, true}, {b, a, false}};
+        auto full = buffer.RegisterRelations(desc);
+        ASSERT_FALSE(full.HasValue());
+        EXPECT_EQ(full.Error(), Status::NoSpace());
+        EXPECT_NE(full.Error().ToString().find("batch exceeds node capacity"), std::string::npos);
+        EXPECT_NE(full.Error().ToString().find("requested_unique_blocks=2 node_capacity=1"),
+                  std::string::npos);
+        desc.blockRelations = {{a, {}, true}, {a, b, false}};
+        auto conflict = buffer.RegisterRelations(desc);
+        ASSERT_FALSE(conflict.HasValue());
+        EXPECT_EQ(conflict.Error(), Status::InvalidParam());
+        TailMetadata view(tail);
+        EXPECT_EQ(view.GetStats().nodes, 0u);
+    }
+    ::operator delete(tail, std::align_val_t{64});
+    ::operator delete(control, std::align_val_t{64});
+}
+
+TEST(Cache2TailBufferTest, RelationAdmissionReleasesBatchQuota)
+{
+    constexpr size_t slots = 2, buckets = 8, locks = 4;
+    const auto controlBytes = BufferTestAccess::TotalSize(buckets, locks, slots);
+    auto* control = ::operator new(controlBytes, std::align_val_t{64});
+    const auto tailBytes = TailMetadata::Bytes(3, 2, 2);
+    auto* tail = ::operator new(tailBytes, std::align_val_t{64});
+    ASSERT_TRUE(TailMetadata::Initialize(tail, tailBytes, 3, 2, 2));
+    {
+        Buffer buffer;
+        BufferTestAccess::Init(buffer, control, 1, slots, buckets, locks);
+        BufferTestAccess::SetTail(buffer, tail);
+        BufferTestAccess::SetRelationLimits(buffer, 1, 1);
+        BufferTestAccess::SetRelationTimeout(buffer, 20);
+        const auto a = MakeBlockId(10), b = MakeBlockId(11);
+        Detail::TaskDesc desc;
+        desc.push_back({a, 0, {}});
+        desc.blockRelations = {{a, {}, true}, {b, a, false}};
+        auto oversized = buffer.RegisterRelations(desc);
+        ASSERT_FALSE(oversized.HasValue());
+        EXPECT_EQ(oversized.Error(), Status::NoSpace());
+        desc.blockRelations.pop_back();
+        {
+            auto first = buffer.RegisterRelations(desc);
+            ASSERT_TRUE(first.HasValue());
+            auto blocked = buffer.RegisterRelations(desc);
+            ASSERT_FALSE(blocked.HasValue());
+            EXPECT_EQ(blocked.Error(), Status::Timeout());
+        }
+        EXPECT_TRUE(buffer.RegisterRelations(desc).HasValue());
+    }
+    ::operator delete(tail, std::align_val_t{64});
+    ::operator delete(control, std::align_val_t{64});
+}
+
+TEST(Cache2TailBufferTest, FullMetadataReclaimsAnUnpinnedLeafOnAnotherRank)
+{
+    constexpr size_t ranks = 2, slotsPerRank = 1, buckets = 8, locks = 4;
+    const auto controlBytes = BufferTestAccess::TotalSize(buckets, locks, ranks * slotsPerRank);
+    auto* control = ::operator new(controlBytes, std::align_val_t{64});
+    const auto tailBytes = TailMetadata::Bytes(1, 2, 2);
+    auto* tail = ::operator new(tailBytes, std::align_val_t{64});
+    ASSERT_TRUE(TailMetadata::Initialize(tail, tailBytes, 1, 2, 2));
+    {
+        Buffer rank0, rank1;
+        BufferTestAccess::Init(rank0, control, ranks, slotsPerRank, buckets, locks);
+        BufferTestAccess::Attach(rank1, control, ranks, slotsPerRank, buckets, locks, 1);
+        BufferTestAccess::SetTail(rank0, tail);
+        BufferTestAccess::SetTail(rank1, tail);
+        BufferTestAccess::SetRelationTimeout(rank0, 1000);
+        const auto a = MakeBlockId(20), b = MakeBlockId(21);
+        Detail::TaskDesc first;
+        first.push_back({a, 0, {}});
+        first.blockRelations = {{a, {}, true}};
+        std::atomic_bool cancelled{false};
+        {
+            auto token = rank1.RegisterRelations(first);
+            ASSERT_TRUE(token.HasValue());
+            auto slot = rank1.GetUntil(a, 0, std::chrono::steady_clock::now() +
+                                                std::chrono::seconds(1), cancelled);
+            ASSERT_TRUE(slot.HasValue());
+            slot.Value().MarkReady();
+        }
+        EXPECT_TRUE(rank0.Exist(a, 0));
+        Detail::TaskDesc next;
+        next.push_back({b, 0, {}});
+        next.blockRelations = {{b, {}, true}};
+        auto token = rank0.RegisterRelations(next);
+        ASSERT_TRUE(token.HasValue());
+        EXPECT_FALSE(rank0.Exist(a, 0));
+        auto slot = rank0.GetUntil(b, 0, std::chrono::steady_clock::now() +
+                                            std::chrono::seconds(1), cancelled);
+        ASSERT_TRUE(slot.HasValue());
+        slot.Value().MarkReady();
+        EXPECT_TRUE(rank0.Exist(b, 0));
+    }
+    ::operator delete(tail, std::align_val_t{64});
+    ::operator delete(control, std::align_val_t{64});
+}
+
+TEST(Cache2TailBufferTest, FullMetadataWithPinnedLeafFailsWithinDeadline)
+{
+    constexpr size_t slots = 1, buckets = 8, locks = 4;
+    const auto controlBytes = BufferTestAccess::TotalSize(buckets, locks, slots);
+    auto* control = ::operator new(controlBytes, std::align_val_t{64});
+    const auto tailBytes = TailMetadata::Bytes(1, 1, 2);
+    auto* tail = ::operator new(tailBytes, std::align_val_t{64});
+    ASSERT_TRUE(TailMetadata::Initialize(tail, tailBytes, 1, 1, 2));
+    {
+        Buffer buffer;
+        BufferTestAccess::Init(buffer, control, 1, slots, buckets, locks);
+        BufferTestAccess::SetTail(buffer, tail);
+        BufferTestAccess::SetRelationTimeout(buffer, 20);
+        const auto a = MakeBlockId(30), b = MakeBlockId(31);
+        Detail::TaskDesc first;
+        first.push_back({a, 0, {}});
+        first.blockRelations = {{a, {}, true}};
+        std::optional<Buffer::Handle> pin;
+        std::atomic_bool cancelled{false};
+        {
+            auto token = buffer.RegisterRelations(first);
+            ASSERT_TRUE(token.HasValue());
+            auto slot = buffer.GetUntil(a, 0, std::chrono::steady_clock::now() +
+                                                 std::chrono::seconds(1), cancelled);
+            ASSERT_TRUE(slot.HasValue());
+            pin.emplace(std::move(slot).Value());
+            pin->MarkReady();
+        }
+        Detail::TaskDesc next;
+        next.push_back({b, 0, {}});
+        next.blockRelations = {{b, {}, true}};
+        const auto start = std::chrono::steady_clock::now();
+        auto result = buffer.RegisterRelations(next);
+        ASSERT_FALSE(result.HasValue());
+        EXPECT_EQ(result.Error(), Status::NoSpace());
+        const auto message = result.Error().ToString();
+        EXPECT_NE(message.find("registration deadline exceeded"), std::string::npos);
+        EXPECT_NE(message.find("last_result=full requested_unique_blocks=1 node_capacity=1"),
+                  std::string::npos);
+        EXPECT_NE(message.find("registered_relations=0 elapsed_ms="), std::string::npos);
+        EXPECT_NE(message.find("reclaimed_nodes=0"), std::string::npos);
+        EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+        EXPECT_TRUE(buffer.Exist(a, 0));
+        EXPECT_EQ(BufferTestAccess::UsedSlots(buffer), 1u);
+        pin.reset();
+        auto retry = buffer.RegisterRelations(next);
+        ASSERT_TRUE(retry.HasValue());
+        EXPECT_FALSE(buffer.Exist(a, 0));
+    }
+    ::operator delete(tail, std::align_val_t{64});
+    ::operator delete(control, std::align_val_t{64});
+}
+
+TEST(Cache2TailBufferTest, FullShardMetadataReclaimsBeforeBindingFreeSlot)
+{
+    constexpr size_t slots = 2, buckets = 8, locks = 4;
+    const auto controlBytes = BufferTestAccess::TotalSize(buckets, locks, slots);
+    auto* control = ::operator new(controlBytes, std::align_val_t{64});
+    const auto tailBytes = TailMetadata::Bytes(2, 1, 2);
+    auto* tail = ::operator new(tailBytes, std::align_val_t{64});
+    ASSERT_TRUE(TailMetadata::Initialize(tail, tailBytes, 2, 1, 2));
+    {
+        Buffer buffer;
+        BufferTestAccess::Init(buffer, control, 1, slots, buckets, locks);
+        BufferTestAccess::SetTail(buffer, tail);
+        const auto a = MakeBlockId(40), b = MakeBlockId(41);
+        std::atomic_bool cancelled{false};
+        Detail::TaskDesc first;
+        first.push_back({a, 0, {}});
+        first.blockRelations = {{a, {}, true}};
+        {
+            auto token = buffer.RegisterRelations(first);
+            ASSERT_TRUE(token.HasValue());
+            auto slot = buffer.GetUntil(a, 0, std::chrono::steady_clock::now() +
+                                                 std::chrono::seconds(1), cancelled);
+            ASSERT_TRUE(slot.HasValue());
+            slot.Value().MarkReady();
+        }
+        Detail::TaskDesc next;
+        next.push_back({b, 0, {}});
+        next.blockRelations = {{b, {}, true}};
+        auto token = buffer.RegisterRelations(next);
+        ASSERT_TRUE(token.HasValue());
+        auto slot = buffer.GetUntil(b, 0, std::chrono::steady_clock::now() +
+                                             std::chrono::seconds(1), cancelled);
+        ASSERT_TRUE(slot.HasValue());
+        slot.Value().MarkReady();
+        EXPECT_FALSE(buffer.Exist(a, 0));
+        EXPECT_TRUE(buffer.Exist(b, 0));
+    }
+    ::operator delete(tail, std::align_val_t{64});
+    ::operator delete(control, std::align_val_t{64});
+}
+
+TEST_F(Cache2BufferTest, UsedSlotsCountsReservationsWithoutDoubleCountingHits)
+{
+    Metrics::SetUp();
+    Metrics::CreateStats("cache_dram_capacity_bytes", "gauge");
+    Metrics::CreateStats("cache_dram_used_bytes", "gauge");
+    Metrics::GetAllStatsAndClear();
+    EXPECT_EQ(BufferTestAccess::UsedSlots(buffer_), 0u);
+    const auto block = MakeBlockId(10500);
+    buffer_.Prealloc(block, 0);
+    EXPECT_EQ(BufferTestAccess::UsedSlots(buffer_), 1u);
+    {
+        auto first = buffer_.Get(block, 0);
+        auto hit = buffer_.Get(block, 0);
+        EXPECT_EQ(BufferTestAccess::UsedSlots(buffer_), 1u);
+        first.MarkFailed();
+    }
+    EXPECT_EQ(BufferTestAccess::UsedSlots(buffer_), 1u);
+    BufferTestAccess::ReportCapacityStats(buffer_);
+    auto stats = Metrics::GetAllStatsAndClear();
+    const auto& gauges = std::get<1>(stats);
+    ASSERT_EQ(gauges.count("cache_dram_capacity_bytes"), 1u);
+    ASSERT_EQ(gauges.count("cache_dram_used_bytes"), 1u);
+    EXPECT_EQ(gauges.at("cache_dram_capacity_bytes"), kSlotsPerRank * 4096);
+    EXPECT_EQ(gauges.at("cache_dram_used_bytes"), 4096);
+}
+
+TEST(Cache2BufferMetricsTest, EvictsOnlyReadySlotsIncludingSameBucketReplacement)
+{
+    Metrics::SetUp();
+    Metrics::CreateStats("cache_dram_evicted_bytes_total", "counter");
+    Metrics::GetAllStatsAndClear();
+    constexpr size_t kRanks{1}, kSlotsPerRank{1}, kBuckets{1}, kLocks{1};
+    auto bytes = BufferTestAccess::TotalSize(kBuckets, kLocks, kRanks * kSlotsPerRank);
+    auto* memory = ::operator new(bytes, std::align_val_t{64});
+    {
+        Buffer buffer;
+        BufferTestAccess::Init(buffer, memory, kRanks, kSlotsPerRank, kBuckets, kLocks);
+        buffer.Prealloc(MakeBlockId(20000), 0);  // Loading without an owner.
+        {
+            auto failed = buffer.Get(MakeBlockId(20001), 0);
+            failed.MarkFailed();
+        }
+        {
+            auto ready = buffer.Get(MakeBlockId(20002), 0);
+            ready.MarkReady();
+        }
+        {
+            auto replacement = buffer.Get(MakeBlockId(20003), 0);
+            replacement.MarkReady();
+        }
+        auto stats = Metrics::GetAllStatsAndClear();
+        const auto& counters = std::get<0>(stats);
+        ASSERT_EQ(counters.count("cache_dram_evicted_bytes_total"), 1u);
+        EXPECT_EQ(counters.at("cache_dram_evicted_bytes_total"), 4096);
+        EXPECT_EQ(BufferTestAccess::UsedSlots(buffer), 1u);
+    }
+    ::operator delete(memory, std::align_val_t{64});
+}
+
+TEST(Cache2BufferMetricsTest, ReporterSumsDomainsAndDeduplicatesSharedMappings)
+{
+    constexpr size_t kRanks{2}, kSlotsPerRank{2}, kBuckets{8}, kLocks{4};
+    const auto bytes = BufferTestAccess::TotalSize(kBuckets, kLocks, kRanks * kSlotsPerRank);
+    auto* firstMemory = ::operator new(bytes, std::align_val_t{64});
+    auto* secondMemory = ::operator new(bytes, std::align_val_t{64});
+    {
+        Buffer first;
+        Buffer duplicate;
+        Buffer second;
+        BufferTestAccess::Init(first, firstMemory, kRanks, kSlotsPerRank, kBuckets, kLocks);
+        BufferTestAccess::Attach(duplicate, firstMemory, kRanks, kSlotsPerRank, kBuckets, kLocks, 1);
+        BufferTestAccess::Init(second, secondMemory, kRanks, kSlotsPerRank, kBuckets, kLocks);
+        first.Prealloc(MakeBlockId(21000), 0);
+        second.Prealloc(MakeBlockId(21001), 0);
+        BufferTestAccess::RegisterMetricsDomain(first, "first");
+        BufferTestAccess::RegisterMetricsDomain(duplicate, "first");
+        BufferTestAccess::RegisterMetricsDomain(second, "second");
+        EXPECT_EQ(BufferTestAccess::CapacitySnapshot(),
+                  std::make_pair(2.0 * kRanks * kSlotsPerRank * 4096, 2.0 * 4096));
+        BufferTestAccess::UnregisterMetricsDomain(first);
+        EXPECT_EQ(BufferTestAccess::CapacitySnapshot().first, 2.0 * kRanks * kSlotsPerRank * 4096);
+        BufferTestAccess::UnregisterMetricsDomain(duplicate);
+        EXPECT_EQ(BufferTestAccess::CapacitySnapshot(),
+                  std::make_pair(1.0 * kRanks * kSlotsPerRank * 4096, 1.0 * 4096));
+    }
+    ::operator delete(firstMemory, std::align_val_t{64});
+    ::operator delete(secondMemory, std::align_val_t{64});
+}
+
+TEST_F(Cache2BufferTest, GetUntilRejectsPrecancelAndExpiredDeadlineWithoutPinning)
+{
+    const auto block = MakeBlockId(10001);
+    auto handle = buffer_.Get(block, 0);
+    handle.MarkReady();
+    std::atomic_bool cancelled{true};
+    auto cancelledResult = buffer_.GetUntil(block, 0, std::chrono::steady_clock::time_point::max(),
+                                            cancelled);
+    ASSERT_FALSE(cancelledResult.HasValue());
+    EXPECT_EQ(cancelledResult.Error(), Status::Retry());
+    EXPECT_EQ(BufferTestAccess::ReferenceCount(buffer_, block, 0), 1u);
+    cancelled.store(false);
+    auto timeoutResult = buffer_.GetUntil(block, 0, std::chrono::steady_clock::now(), cancelled);
+    ASSERT_FALSE(timeoutResult.HasValue());
+    EXPECT_EQ(timeoutResult.Error(), Status::Timeout());
+    EXPECT_EQ(BufferTestAccess::ReferenceCount(buffer_, block, 0), 1u);
+}
+
+TEST_F(Cache2BufferTest, GetUntilCanCancelOrTimeoutWhileAllSlotsArePinned)
+{
+    std::vector<Buffer::Handle> held;
+    held.reserve(kSlotsPerRank);
+    for (size_t i = 0; i < kSlotsPerRank; ++i) {
+        held.push_back(buffer_.Get(MakeBlockId(static_cast<uint32_t>(11000 + i)), 0));
+        held.back().MarkReady();
+    }
+    std::atomic_bool cancelled{false};
+    const auto missing = MakeBlockId(12000);
+    auto timeout = buffer_.GetUntil(missing, 0, std::chrono::steady_clock::now() +
+                                                   std::chrono::milliseconds(5), cancelled);
+    ASSERT_FALSE(timeout.HasValue());
+    EXPECT_EQ(timeout.Error(), Status::Timeout());
+
+    std::promise<void> started;
+    auto startedFuture = started.get_future();
+    auto pending = std::async(std::launch::async, [&] {
+        started.set_value();
+        return buffer_.GetUntil(missing, 0, std::chrono::steady_clock::now() +
+                                                 std::chrono::seconds(2), cancelled);
+    });
+    startedFuture.wait();
+    cancelled.store(true, std::memory_order_release);
+    auto result = pending.get();
+    ASSERT_FALSE(result.HasValue());
+    EXPECT_EQ(result.Error(), Status::Retry());
+    EXPECT_EQ(BufferTestAccess::ReferenceCount(buffer_, MakeBlockId(11000), 0), 1u);
+    EXPECT_FALSE(buffer_.Exist(missing, 0));
+}
 
 TEST_F(Cache2BufferTest, LayerOffsetsUseDevelopHashMixAndSeparateBuckets)
 {
@@ -442,6 +1049,8 @@ TEST(Cache2BufferPartitionTest, PreferredRankClaimsPreallocatedKeyInItsOwnSegmen
 
     auto block = MakeBlockId(1000);
     rank1.Prealloc(block, 0, false, 1);
+    EXPECT_EQ(BufferTestAccess::UsedSlots(rank0), 1u);
+    EXPECT_EQ(BufferTestAccess::UsedSlots(rank1), 1u);
 
     bool owner = false;
     auto wrongRank = BufferTestAccess::TryAcquireSlot(rank0, block, 0, 1, owner, 1);
@@ -517,6 +1126,9 @@ TEST(Cache2BufferPartitionTest, NonPreferredRankCanObserveFailedSlotWithoutTakin
 
 TEST(Cache2BufferLockTest, CrossStripeMigrationRollsBackAndCanRetry)
 {
+    Metrics::SetUp();
+    Metrics::CreateStats("cache_dram_evicted_bytes_total", "counter");
+    Metrics::GetAllStatsAndClear();
     constexpr size_t kRanks{1};
     constexpr size_t kSlotsPerRank{1};
     constexpr size_t kBuckets{8};
@@ -558,6 +1170,9 @@ TEST(Cache2BufferLockTest, CrossStripeMigrationRollsBackAndCanRetry)
     EXPECT_EQ(layout.SlotMetaArr()[slot].reference.load(std::memory_order_acquire), 0);
     EXPECT_EQ(layout.SlotMetaArr()[slot].hash.load(std::memory_order_acquire), oldBucket);
     EXPECT_EQ(BufferTestAccess::FindSlot(buffer, oldBlock, 0), slot);
+    EXPECT_EQ(BufferTestAccess::UsedSlots(buffer), 1u);
+    auto failedStats = Metrics::GetAllStatsAndClear();
+    EXPECT_EQ(std::get<0>(failedStats).count("cache_dram_evicted_bytes_total"), 0u);
     oldLock->Unlock();
 
     layout.SlotMetaArr()[slot].accessed.store(0, std::memory_order_relaxed);
@@ -568,6 +1183,10 @@ TEST(Cache2BufferLockTest, CrossStripeMigrationRollsBackAndCanRetry)
     BufferTestAccess::MarkReady(buffer, replacement);
     EXPECT_EQ(BufferTestAccess::FindSlot(buffer, oldBlock, 0), kInvalid);
     EXPECT_EQ(BufferTestAccess::FindSlot(buffer, newBlock, 0), slot);
+    EXPECT_EQ(BufferTestAccess::UsedSlots(buffer), 1u);
+    auto replacementStats = Metrics::GetAllStatsAndClear();
+    ASSERT_EQ(std::get<0>(replacementStats).count("cache_dram_evicted_bytes_total"), 1u);
+    EXPECT_EQ(std::get<0>(replacementStats).at("cache_dram_evicted_bytes_total"), 4096);
 
     BufferTestAccess::Release(buffer, replacement);
     ::operator delete(memory, std::align_val_t{64});

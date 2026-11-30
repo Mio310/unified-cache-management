@@ -160,6 +160,8 @@ class RankConsistencyManager:
         *,
         distribute_backend_load: bool = False,
         event_handle: int = 0,
+        block_relations: list[tuple[bytes, bytes | None]] | None = None,
+        trace_requests=None,
     ) -> Any:
         """Retain request block IDs and classify immediate NotFound errors."""
         request_context = (
@@ -175,6 +177,10 @@ class RankConsistencyManager:
             load_options["distribute_backend_load"] = distribute_backend_load
         if event_handle:
             load_options["prerequisite_handle"] = event_handle
+        if trace_requests is not None:
+            load_options["trace_requests"] = trace_requests
+        if block_relations is not None:
+            load_options["block_relations"] = block_relations
         try:
             task = store.load_data(
                 block_ids,
@@ -233,6 +239,9 @@ class RankConsistencyManager:
         ptrs: Any,
         event_handle: int,
         positions: list[int] | None = None,
+        *,
+        block_relations: list[tuple[bytes, bytes | None]] | None = None,
+        trace_requests=None,
     ) -> Any:
         """Track submitted blocks and the Store used by each dump task."""
         request_context = (
@@ -248,16 +257,21 @@ class RankConsistencyManager:
                 request_block_ids
             )
         try:
-            task = store.dump_data(
-                block_ids, shard_indices, ptrs, event_handle, positions
-            )
+            options = {}
+            if positions is not None:
+                options["positions"] = positions
+            if block_relations is not None:
+                options["block_relations"] = block_relations
+            if trace_requests is not None:
+                options["trace_requests"] = trace_requests
+            task = store.dump_data(block_ids, shard_indices, ptrs, event_handle, **options)
         except Exception:
             self._record_dump_failure(request_context)
             raise
         self._dump_task_contexts[id(task)] = (store, request_context)
         return task
 
-    def wait_dump(self, task: Any) -> None:
+    def wait_dump(self, task: Any, *, propagate_unhealthy: bool = False) -> None:
         """Wait through the task's Store and record blocks affected by failure."""
         task_key = id(task)
         if task_key not in self._dump_task_contexts:
@@ -267,6 +281,8 @@ class RankConsistencyManager:
             store.wait(task)
         except StoreUnhealthyError:
             self._record_dump_failure(request_context)
+            if propagate_unhealthy:
+                raise
             return
         except Exception:
             self._record_dump_failure(request_context)

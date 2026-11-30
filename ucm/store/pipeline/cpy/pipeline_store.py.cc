@@ -22,9 +22,11 @@
  * SOFTWARE.
  * */
 #include <list>
+#include <cstring>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <stdexcept>
+#include "cache/v2/session_events.h"
 #include "config_parser.h"
 #include "detail/store_health_config.h"
 #include "health_breaker_store.h"
@@ -170,6 +172,47 @@ class PipelineStore {
         return desc;
     }
 
+    static void SetBlockRelations(Detail::TaskDesc& desc, const py::object& relations)
+    {
+        if (relations.is_none()) { return; }
+        auto parseId = [](const py::handle& value) {
+            if (!py::isinstance<py::bytes>(value)) {
+                throw py::value_error("block relation IDs must be bytes");
+            }
+            auto raw = py::cast<std::string>(value);
+            Detail::BlockId result{};
+            if (raw.size() != result.size()) {
+                throw py::value_error("block relation IDs must be 16 bytes");
+            }
+            std::memcpy(result.data(), raw.data(), result.size());
+            return result;
+        };
+        for (const auto& item : py::cast<py::iterable>(relations)) {
+            auto pair = py::cast<py::sequence>(item);
+            if (py::len(pair) != 2) {
+                throw py::value_error("a block relation must contain child and parent");
+            }
+            Detail::BlockRelation relation;
+            py::object child = pair[0];
+            py::object parent = pair[1];
+            relation.child = parseId(child);
+            relation.isRoot = parent.is_none();
+            if (!relation.isRoot) { relation.parent = parseId(parent); }
+            desc.blockRelations.push_back(relation);
+        }
+    }
+
+    void RequireBlockRelationsSupport(const Detail::TaskDesc& desc) const
+    {
+        // Do not hand relations to a store that might silently discard them.
+        // Wrapper stores must explicitly forward the capability from the
+        // consuming store; all other stores default to unsupported.
+        if (!desc.blockRelations.empty() &&
+            (StoreBack() == nullptr || !StoreBack()->SupportsBlockRelations())) {
+            throw std::runtime_error("block relations are not supported by this pipeline");
+        }
+    }
+
 public:
     PipelineStore() = default;
     ~PipelineStore()
@@ -211,6 +254,55 @@ public:
             entry_ = healthBreakerStores_.back().get();
         }
     }
+    Cache2::SessionEvents& SessionControl()
+    {
+        auto* control = stores_.empty() ? nullptr :
+            dynamic_cast<Cache2::SessionEvents*>(stores_.back().get());
+        if (!control) { throw std::runtime_error("session events require a Cache pipeline"); }
+        return *control;
+    }
+    using ContextList = std::vector<Cache2::SessionEvents::Request>;
+    ContextList ParseTraceRequests(const py::object& value)
+    {
+        ContextList result;
+        if (value.is_none()) { return result; }
+        SessionControl();
+        using Row = std::tuple<std::string, uint64_t, std::string>;
+        for (const auto& [digest, token, packed] : py::cast<std::vector<Row>>(value)) {
+            Cache2::SessionEvents::Request request;
+            if (digest.size() != request.digest.size() || packed.size() % sizeof(Detail::BlockId)) {
+                throw py::value_error("invalid cache trace context");
+            }
+            std::memcpy(request.digest.data(), digest.data(), digest.size());
+            request.token = token;
+            request.blocks.resize(packed.size() / sizeof(Detail::BlockId));
+            if (!packed.empty()) { std::memcpy(request.blocks.data(), packed.data(), packed.size()); }
+            result.push_back(std::move(request));
+        }
+        return result;
+    }
+    std::unordered_map<std::string, double> PolicySnapshot()
+    {
+        auto metrics = SessionControl().PolicySnapshot();
+        if (!metrics) { ThrowError(metrics.Error()); }
+        return std::move(metrics).Value();
+    }
+    uint64_t OpenSession()
+    {
+        auto token = SessionControl().OpenSession();
+        if (!token) { ThrowError(token.Error()); }
+        return token.Value();
+    }
+    void Observe(uint64_t token, const py::bytes& packed)
+    {
+        const auto data = packed.cast<std::string>();
+        if (data.size() % sizeof(Detail::BlockId)) { throw py::value_error("invalid block IDs"); }
+        std::vector<Detail::BlockId> blocks(data.size() / sizeof(Detail::BlockId));
+        if (!blocks.empty()) { std::memcpy(blocks.data(), data.data(), data.size()); }
+        py::gil_scoped_release release;
+        ThrowIfFailed(SessionControl().Observe(token, blocks));
+    }
+    void CompleteSession(uint64_t token) { ThrowIfFailed(SessionControl().CompleteSession(token)); }
     uintptr_t Self() const { return (uintptr_t)(void*)StoreBack(); }
     pybind11::bytes Lookup(const pybind11::buffer& ids)
     {
@@ -254,25 +346,41 @@ public:
     }
     Detail::TaskHandle Load(const pybind11::buffer& ids, const pybind11::buffer& indexes,
                             const pybind11::buffer& addrs, uintptr_t prerequisite_handle = 0,
-                            bool distribute_backend_load = false)
+                            bool distribute_backend_load = false,
+                            const py::object& block_relations = py::none(),
+                            const py::object& trace_requests = py::none())
     {
-        auto desc = MakeTaskDesc(ids, indexes, addrs, pybind11::none());
+        auto contexts = ParseTraceRequests(trace_requests);
+        auto desc = MakeTaskDesc(ids, indexes, addrs, py::none());
         desc.brief = "Load";
         desc.prerequisiteHandle = prerequisite_handle;
         desc.distributeBackendLoad = distribute_backend_load;
+        SetBlockRelations(desc, block_relations);
+        RequireBlockRelationsSupport(desc);
         auto res = StoreBack()->Load(std::move(desc));
-        if (res) { return res.Value(); }
+        if (res) {
+            if (!contexts.empty()) { SessionControl().TraceRequests(res.Value(), contexts); }
+            return res.Value();
+        }
         ThrowError(res.Error());
     }
     Detail::TaskHandle Dump(const pybind11::buffer& ids, const pybind11::buffer& indexes,
                             const pybind11::buffer& addrs, uintptr_t prerequisite_handle = 0,
-                            const pybind11::object& positions = pybind11::none())
+                            const py::object& positions = py::none(),
+                            const py::object& block_relations = py::none(),
+                            const py::object& trace_requests = py::none())
     {
+        auto contexts = ParseTraceRequests(trace_requests);
         auto desc = MakeTaskDesc(ids, indexes, addrs, positions);
         desc.brief = "Dump";
         desc.prerequisiteHandle = prerequisite_handle;
+        SetBlockRelations(desc, block_relations);
+        RequireBlockRelationsSupport(desc);
         auto res = StoreBack()->Dump(desc);
-        if (res) { return res.Value(); }
+        if (res) {
+            if (!contexts.empty()) { SessionControl().TraceRequests(res.Value(), contexts); }
+            return res.Value();
+        }
         if (res.Error() == Status::StoreUnhealthy()) { return UNHEALTHY_DUMP_TASK; }
         ThrowError(res.Error());
     }
@@ -312,6 +420,10 @@ PYBIND11_MODULE(ucmpipelinestore, m)
     auto s = py::class_<PipelineStore, std::unique_ptr<PipelineStore>>(m, "PipelineStore");
     s.def(py::init<>());
     s.def("Stack", &PipelineStore::Stack);
+    s.def("PolicySnapshot", &PipelineStore::PolicySnapshot, py::call_guard<py::gil_scoped_release>());
+    s.def("OpenSession", &PipelineStore::OpenSession, py::call_guard<py::gil_scoped_release>());
+    s.def("ObserveSession", &PipelineStore::Observe);
+    s.def("CompleteSession", &PipelineStore::CompleteSession, py::call_guard<py::gil_scoped_release>());
     s.def("Self", &PipelineStore::Self);
     s.def("Lookup", &PipelineStore::Lookup, py::arg("ids").noconvert());
     s.def("LookupOnPrefix", &PipelineStore::LookupOnPrefix, py::arg("ids").noconvert());
@@ -319,10 +431,10 @@ PYBIND11_MODULE(ucmpipelinestore, m)
     s.def("Prefetch", &PipelineStore::Prefetch, py::arg("ids").noconvert());
     s.def("Load", &PipelineStore::Load, py::arg("ids").noconvert(), py::arg("indexes").noconvert(),
           py::arg("addrs").noconvert(), py::arg("prerequisite_handle") = 0,
-          py::arg("distribute_backend_load") = false);
+          py::arg("distribute_backend_load") = false, py::arg("block_relations") = py::none(), py::arg("trace_requests") = py::none());
     s.def("Dump", &PipelineStore::Dump, py::arg("ids").noconvert(), py::arg("indexes").noconvert(),
           py::arg("addrs").noconvert(), py::arg("prerequisite_handle") = 0,
-          py::arg("positions") = py::none());
+          py::arg("positions") = py::none(), py::arg("block_relations") = py::none(), py::arg("trace_requests") = py::none());
     s.def("Check", &PipelineStore::Check);
     s.def("Wait", &PipelineStore::Wait);
 }

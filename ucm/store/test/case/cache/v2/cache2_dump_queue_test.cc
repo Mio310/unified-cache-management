@@ -28,6 +28,7 @@
 #include <functional>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -103,6 +104,7 @@ public:
         // alias, so it mirrors the CPU address.
         void* HostMappedData() { return Data(); }
         SlotState GetState() const { return state_; }
+        void MarkPersisted() { ++buf_->persisted_; }
         void MarkReady()
         {
             if (!owner_) { return; }
@@ -114,6 +116,11 @@ public:
             if (!owner_) { return; }
             state_ = SlotState::Failed;
             buf_->markedFailed_.fetch_add(1, std::memory_order_relaxed);
+        }
+        void Quarantine()
+        {
+            MarkFailed();
+            buf_->quarantined_.fetch_add(1, std::memory_order_relaxed);
         }
 
     private:
@@ -142,6 +149,15 @@ public:
         slots_.emplace(key, slotIdx);
         return Handle{this, slotIdx, true, ownerState_, HostAccessibleOf(blockId, offset)};
     }
+    UC::Expected<Handle> GetUntil(const UC::Detail::BlockId& blockId, size_t offset,
+                                  std::chrono::steady_clock::time_point,
+                                  const std::atomic_bool& cancelled, bool allowReserved = false)
+    {
+        if (cancelled.load(std::memory_order_acquire)) { return UC::Status::Retry(); }
+        if (failGetAfter_ == getCalls_.size()) { return UC::Status::Timeout(); }
+        return Get(blockId, offset, allowReserved);
+    }
+    void FailGetAfter(size_t calls) { failGetAfter_ = calls; }
     void SetOwnerState(SlotState state) { ownerState_ = state; }
     void SetHostAccessible(bool accessible) { defaultHostAccessible_ = accessible; }
     void SetHostAccessible(const UC::Detail::BlockId& block, bool accessible, size_t offset = 0)
@@ -155,8 +171,10 @@ public:
         }
     }
     size_t LiveHandles() const { return liveHandles_.load(std::memory_order_relaxed); }
+    size_t Persisted() const { return persisted_.load(); }
     size_t MarkedReady() const { return markedReady_.load(std::memory_order_relaxed); }
     size_t MarkedFailed() const { return markedFailed_.load(std::memory_order_relaxed); }
+    size_t Quarantined() const { return quarantined_.load(std::memory_order_relaxed); }
     const std::vector<GetCall>& GetCalls() const { return getCalls_; }
 
 private:
@@ -170,9 +188,12 @@ private:
     bool defaultHostAccessible_{true};
     SlotState ownerState_{SlotState::Loading};
     size_t nextSlotIdx_{0};
+    size_t failGetAfter_{std::numeric_limits<size_t>::max()};
     std::atomic<size_t> liveHandles_{0};
+    std::atomic<size_t> persisted_{0};
     std::atomic<size_t> markedReady_{0};
     std::atomic<size_t> markedFailed_{0};
+    std::atomic<size_t> quarantined_{0};
     std::vector<GetCall> getCalls_{};
 };
 
@@ -421,12 +442,88 @@ TEST_F(UCCache2DumpQueueTest, DumpFailsWhenGatherFails)
     ASSERT_TRUE(waiter->WaitFor(kWaitMs));
     EXPECT_TRUE(failureSet_.Contains(task->id));
     EXPECT_EQ(FakeStream::gathers.size(), 1);
-    EXPECT_EQ(FakeStream::syncs.load(), 0);
+    EXPECT_EQ(FakeStream::syncs.load(), 1);
     EXPECT_EQ(buffer_.MarkedFailed(), 1);
     EXPECT_EQ(buffer_.MarkedReady(), 0);
     EXPECT_EQ(buffer_.LiveHandles(), 0);
     auto stats = UC::Metrics::GetAllStatsAndClear();
     EXPECT_EQ(std::get<0>(stats).at("cache_d2h_errors_total"), 1);
+}
+
+TEST_F(UCCache2DumpQueueTest, AllocationFailureDrainsPriorCopiesBeforeUnpinning)
+{
+    buffer_.FailGetAfter(1);
+    std::atomic<bool> pinnedDuringSync{false};
+    FakeStream::onSync = [this, &pinnedDuringSync] {
+        pinnedDuringSync.store(buffer_.LiveHandles() == 1 && buffer_.MarkedFailed() == 0);
+        return UC::Status::OK();
+    };
+    EXPECT_CALL(backend_, Dump).Times(0);
+    auto desc = MakeDesc(TypesHelper::MakeBlockIdRandomly());
+    desc.push_back({TypesHelper::MakeBlockIdRandomly(), 0, {reinterpret_cast<void*>(0x2000)}});
+    auto [task, waiter] = SubmitOne(std::move(desc));
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_EQ(task->FailureStatus(), UC::Status::Timeout());
+    EXPECT_TRUE(pinnedDuringSync.load());
+    EXPECT_EQ(FakeStream::syncs.load(), 1u);
+    EXPECT_EQ(buffer_.MarkedFailed(), 1u);
+    EXPECT_EQ(buffer_.LiveHandles(), 0u);
+}
+
+TEST_F(UCCache2DumpQueueTest, GatherFailureDrainsAllEarlierCopiesBeforeUnpinning)
+{
+    std::atomic<size_t> calls{0};
+    std::atomic<bool> pinnedDuringSync{false};
+    FakeStream::onGather = [&calls](const FakeStream::GatherCall&) {
+        return calls.fetch_add(1) == 0 ? UC::Status::OK() : UC::Status::Error("copy failed");
+    };
+    FakeStream::onSync = [this, &pinnedDuringSync] {
+        pinnedDuringSync.store(buffer_.LiveHandles() == 2 && buffer_.MarkedFailed() == 0);
+        return UC::Status::OK();
+    };
+    EXPECT_CALL(backend_, Dump).Times(0);
+    auto desc = MakeDesc(TypesHelper::MakeBlockIdRandomly());
+    desc.push_back({TypesHelper::MakeBlockIdRandomly(), 0, {reinterpret_cast<void*>(0x2000)}});
+    auto [task, waiter] = SubmitOne(std::move(desc));
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_TRUE(pinnedDuringSync.load());
+    EXPECT_EQ(FakeStream::syncs.load(), 1u);
+    EXPECT_EQ(buffer_.MarkedFailed(), 2u);
+    EXPECT_EQ(buffer_.LiveHandles(), 0u);
+}
+
+TEST_F(UCCache2DumpQueueTest, CancellationAfterLastCopyDrainsBeforeFinishing)
+{
+    auto task = std::make_shared<Task>(Task::Type::DUMP,
+        MakeDesc(TypesHelper::MakeBlockIdRandomly()));
+    FakeStream::onGather = [&task](const FakeStream::GatherCall&) {
+        task->cancelled.store(true, std::memory_order_release);
+        return UC::Status::OK();
+    };
+    std::atomic<bool> pinnedDuringSync{false};
+    FakeStream::onSync = [this, &pinnedDuringSync] {
+        pinnedDuringSync.store(buffer_.LiveHandles() == 1 && buffer_.MarkedFailed() == 0);
+        return UC::Status::OK();
+    };
+    EXPECT_CALL(backend_, Dump).Times(0);
+    auto waiter = std::make_shared<UC::Latch>();
+    dumpQ_.Submit(task, waiter);
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_EQ(task->FailureStatus(), UC::Status::Retry());
+    EXPECT_TRUE(pinnedDuringSync.load());
+    EXPECT_EQ(buffer_.MarkedFailed(), 1u);
+}
+
+TEST_F(UCCache2DumpQueueTest, SubmitAfterCloseCompletesWithFailure)
+{
+    dumpQ_.Close();
+    auto [task, waiter] = SubmitOne(MakeDesc(TypesHelper::MakeBlockIdRandomly()));
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_EQ(buffer_.LiveHandles(), 0u);
 }
 
 TEST_F(UCCache2DumpQueueTest, DumpFailsWhenSyncFails)
@@ -440,6 +537,7 @@ TEST_F(UCCache2DumpQueueTest, DumpFailsWhenSyncFails)
     EXPECT_EQ(FakeStream::gathers.size(), 1);
     EXPECT_EQ(FakeStream::syncs.load(), 1);
     EXPECT_EQ(buffer_.MarkedFailed(), 1);
+    EXPECT_EQ(buffer_.Quarantined(), 1u);
     EXPECT_EQ(buffer_.MarkedReady(), 0);
     EXPECT_EQ(buffer_.LiveHandles(), 0);
     auto stats = UC::Metrics::GetAllStatsAndClear();
@@ -614,6 +712,90 @@ TEST_F(UCCache2DumpQueueTest, BackendWaitFailureReleasesHandles)
     EXPECT_TRUE(AwaitTrue([this] { return buffer_.LiveHandles() == 0; }));
     auto stats = UC::Metrics::GetAllStatsAndClear();
     EXPECT_EQ(std::get<0>(stats).at("cache_backend_dump_wait_errors_total"), 1);
+}
+
+TEST_F(UCCache2DumpQueueTest, TailModeReportsBackendWaitFailureBeforeCompleting)
+{
+    TestedQueue queue;
+    auto config = config_;
+    config.enableDramTailEviction = true;
+    config.leafPolicyName = "scope_d";
+    ASSERT_TRUE(queue.Setup(config, &failureSet_, &buffer_).Success());
+    std::atomic_bool entered{false};
+    UC::Latch release;
+    release.Up();
+    EXPECT_CALL(backend_, Dump).WillOnce(testing::Invoke([](UC::Detail::TaskDesc) {
+        return UC::Expected<UC::Detail::TaskHandle>(NextBackendHandle());
+    }));
+    EXPECT_CALL(backend_, Wait).WillOnce(testing::Invoke([&](UC::Detail::TaskHandle) {
+        entered.store(true, std::memory_order_release);
+        release.WaitFor(kWaitMs);
+        return UC::Status::Error("backend wait failure");
+    }));
+    auto task = std::make_shared<Task>(Task::Type::DUMP,
+        MakeDesc(TypesHelper::MakeBlockIdRandomly()));
+    auto waiter = std::make_shared<UC::Latch>();
+    queue.Submit(task, waiter);
+    EXPECT_TRUE(AwaitTrue([&] { return entered.load(std::memory_order_acquire); }));
+    EXPECT_FALSE(waiter->WaitFor(20));
+    EXPECT_EQ(buffer_.LiveHandles(), 1u);
+    release.Done();
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_EQ(task->FailureStatus(), UC::Status::Error());
+    EXPECT_EQ(buffer_.Persisted(), 0u);
+    queue.Close();
+    EXPECT_EQ(buffer_.LiveHandles(), 0u);
+}
+
+TEST_F(UCCache2DumpQueueTest, TailModePersistsExistingShardBeforeReportingSuccess)
+{
+    TestedQueue queue;
+    auto config = config_;
+    config.enableDramTailEviction = true;
+    ASSERT_TRUE(queue.Setup(config, &failureSet_, &buffer_).Success());
+    const auto block = TypesHelper::MakeBlockIdRandomly();
+    buffer_.SetExisting({block});
+    EXPECT_CALL(backend_, Dump).WillOnce(testing::Invoke([&](UC::Detail::TaskDesc desc) {
+        EXPECT_EQ(desc.size(), 1u);
+        if (!desc.empty()) { EXPECT_EQ(desc[0].owner, block); }
+        return UC::Expected<UC::Detail::TaskHandle>(NextBackendHandle());
+    }));
+    EXPECT_CALL(backend_, Wait).WillOnce(testing::Return(UC::Status::Error("backend failed")));
+    auto task = std::make_shared<Task>(Task::Type::DUMP, MakeDesc(block));
+    auto waiter = std::make_shared<UC::Latch>();
+    queue.Submit(task, waiter);
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_TRUE(failureSet_.Contains(task->id));
+    EXPECT_EQ(task->FailureStatus(), UC::Status::Error());
+    queue.Close();
+}
+
+TEST_F(UCCache2DumpQueueTest, TailModeDeduplicatesShardsBeforeStartingCopies)
+{
+    TestedQueue queue;
+    auto config = config_;
+    config.enableDramTailEviction = true;
+    config.leafPolicyName = "scope_d";
+    ASSERT_TRUE(queue.Setup(config, &failureSet_, &buffer_).Success());
+    const auto block = TypesHelper::MakeBlockIdRandomly();
+    EXPECT_CALL(backend_, Dump).WillOnce(testing::Invoke([&](UC::Detail::TaskDesc desc) {
+        EXPECT_EQ(desc.size(), 1u);
+        if (!desc.empty()) { EXPECT_EQ(desc[0].owner, block); }
+        return UC::Expected<UC::Detail::TaskHandle>(NextBackendHandle());
+    }));
+    EXPECT_CALL(backend_, Wait).WillOnce(testing::Return(UC::Status::OK()));
+    auto desc = MakeDesc(block);
+    desc.push_back(desc.front());
+    auto task = std::make_shared<Task>(Task::Type::DUMP, std::move(desc));
+    auto waiter = std::make_shared<UC::Latch>();
+    queue.Submit(task, waiter);
+    ASSERT_TRUE(waiter->WaitFor(kWaitMs));
+    EXPECT_FALSE(failureSet_.Contains(task->id));
+    EXPECT_EQ(FakeStream::gathers.size(), 1u);
+    EXPECT_EQ(buffer_.MarkedReady(), 1u);
+    EXPECT_EQ(buffer_.Persisted(), 1u);
+    queue.Close();
 }
 
 TEST_F(UCCache2DumpQueueTest, SubmitFailsWhenWaitingQueueFull)

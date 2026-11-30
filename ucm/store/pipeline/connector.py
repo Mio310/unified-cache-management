@@ -25,6 +25,7 @@
 import array
 import copy
 import ctypes
+import hashlib
 import importlib
 import os
 from dataclasses import dataclass
@@ -100,7 +101,28 @@ class UcmPipelineStore(UcmKVStoreBaseV1):
         builder = UcmPipelineStoreBuilder.get(config["store_pipeline"])
         if builder is None:
             raise ValueError(f"unknown store pipeline: {config['store_pipeline']}")
+        for key in ("cache_session_entries", "cache_cross_decay_seconds", "cache_shared_threshold"):
+            if key in config and (type(config[key]) is not int or not 0 < config[key] < 2**32):
+                raise ValueError(f"{key} must be a positive uint32")
+        if config.get("cache_leaf_policy", "leaf_clock") != "leaf_clock" and config["store_pipeline"] != "Cache|Posix":
+            raise ValueError("a ranked leaf policy requires Cache|Posix")
         builder(config, self.store_)
+
+    def policy_snapshot(self) -> dict[str, float]:
+        """Domain-wide counters and a paged census of resident block classes."""
+        return self.store_.PolicySnapshot()
+
+    def open_session(self) -> int:
+        """Allocate a session epoch in this Cache domain."""
+        return self.store_.OpenSession()
+
+    def observe_session(self, token: int, block_ids: List[bytes]) -> None:
+        if any(len(block_id) != 16 for block_id in block_ids):
+            raise ValueError("session block IDs must have 16 bytes")
+        self.store_.ObserveSession(token, b"".join(block_ids))
+
+    def complete_session(self, token: int) -> None:
+        self.store_.CompleteSession(token)
 
     def cc_store(self) -> int:
         return self.store_.Self()
@@ -138,11 +160,13 @@ class UcmPipelineStore(UcmKVStoreBaseV1):
         dst_tensor: List[List[torch.Tensor]],
         *,
         distribute_backend_load: bool = False,
+        block_relations: list[tuple[bytes, bytes | None]] | None = None,
     ) -> Task:
         ids = np.frombuffer(b"".join(block_ids), dtype=np.uint8)
         indexes = array.array("Q", shard_index)
         addrs = self._tensor_normalize(dst_tensor)
-        task_id = self.store_.Load(ids, indexes, addrs, 0, distribute_backend_load)
+        options = {} if block_relations is None else {"block_relations": block_relations}
+        task_id = self.store_.Load(ids, indexes, addrs, 0, distribute_backend_load, **options)
         return UcmPipelineStoreTransTask(task_id)
 
     def dump(
@@ -150,12 +174,24 @@ class UcmPipelineStore(UcmKVStoreBaseV1):
         block_ids: List[bytes],
         shard_index: List[int],
         src_tensor: List[List[torch.Tensor]],
+        *,
+        block_relations: list[tuple[bytes, bytes | None]] | None = None,
     ) -> Task:
         ids = np.frombuffer(b"".join(block_ids), dtype=np.uint8)
         indexes = array.array("Q", shard_index)
         addrs = self._tensor_normalize(src_tensor)
-        task_id = self.store_.Dump(ids, indexes, addrs)
+        options = {} if block_relations is None else {"block_relations": block_relations}
+        task_id = self.store_.Dump(ids, indexes, addrs, **options)
         return UcmPipelineStoreTransTask(task_id)
+
+    @staticmethod
+    def _trace_options(requests):
+        if requests is None:
+            return {}
+        return {"trace_requests": [
+            (hashlib.blake2b(rid.encode(), digest_size=16).digest(), token or 0, b"".join(ids))
+            for rid, token, ids in requests
+        ]}
 
     def load_data(
         self,
@@ -165,6 +201,8 @@ class UcmPipelineStore(UcmKVStoreBaseV1):
         prerequisite_handle: int = 0,
         *,
         distribute_backend_load: bool = False,
+        block_relations: list[tuple[bytes, bytes | None]] | None = None,
+        trace_requests=None,
     ) -> Task:
         ids = np.frombuffer(b"".join(block_ids), dtype=np.uint8)
         indexes = array.array("Q", shard_index)
@@ -172,9 +210,15 @@ class UcmPipelineStore(UcmKVStoreBaseV1):
             addrs = dst_addr
         else:
             addrs = np.array(dst_addr, dtype=np.uint64)
-        task_id = self.store_.Load(
-            ids, indexes, addrs, prerequisite_handle, distribute_backend_load
-        )
+        if block_relations is None:
+            task_id = self.store_.Load(
+                ids, indexes, addrs, prerequisite_handle, distribute_backend_load
+            )
+        else:
+            task_id = self.store_.Load(
+                ids, indexes, addrs, prerequisite_handle, distribute_backend_load,
+                block_relations, **self._trace_options(trace_requests),
+            )
         return UcmPipelineStoreTransTask(task_id)
 
     def dump_data(
@@ -184,6 +228,9 @@ class UcmPipelineStore(UcmKVStoreBaseV1):
         src_addr: List[List[int]] | np.ndarray,
         prerequisite_handle: int = 0,
         positions: List[int] | None = None,
+        *,
+        block_relations: list[tuple[bytes, bytes | None]] | None = None,
+        trace_requests=None,
     ) -> Task:
         ids = np.frombuffer(b"".join(block_ids), dtype=np.uint8)
         indexes = array.array("Q", shard_index)
@@ -191,11 +238,14 @@ class UcmPipelineStore(UcmKVStoreBaseV1):
             addrs = src_addr
         else:
             addrs = np.array(src_addr, dtype=np.uint64)
-        if positions is None:
-            depth = positions
-        else:
-            depth = np.asarray(positions, dtype=np.uint32)
-        task_id = self.store_.Dump(ids, indexes, addrs, prerequisite_handle, depth)
+        options = {}
+        if positions is not None:
+            options["positions"] = np.asarray(positions, dtype=np.uint32)
+        if block_relations is not None:
+            options["block_relations"] = block_relations
+        if trace_requests is not None:
+            options.update(self._trace_options(trace_requests))
+        task_id = self.store_.Dump(ids, indexes, addrs, prerequisite_handle, **options)
         return UcmPipelineStoreTransTask(task_id)
 
     def wait(self, task: Task) -> None:

@@ -34,6 +34,7 @@
 #include <thread>
 #include "mutex/shared_mutex.h"
 #include "status/status.h"
+#include "tail_metadata.h"
 
 namespace UC::Cache2 {
 
@@ -43,7 +44,7 @@ inline constexpr size_t kMaxRanks{128};
 inline constexpr size_t kMaxLockStripes{1ULL << 16};
 inline constexpr size_t kMinBuckets{1ULL << 10};
 inline constexpr size_t kMaxBuckets{1ULL << 24};
-inline constexpr uint32_t kCtrlMagic{0x55433201U};  // "UC2" + layout version 1.
+inline constexpr uint32_t kCtrlMagic{0x55433207U};  // "UC2" + layout version 7.
 
 class CtrlLayout {
 public:
@@ -59,6 +60,10 @@ public:
         std::atomic<size_t> prev{kInvalid};
         std::atomic<size_t> next{kInvalid};
         alignas(64) std::atomic<State> state{State::Loading};
+        // A DMA synchronization failure can leave this slot in use by device.
+        // Quarantine permanently rejects new pins for the lifetime of a domain.
+        std::atomic<uint8_t> persisted{0};
+        std::atomic<uint8_t> quarantined{0};
         /* Hot line: CLOCK second-chance bit. */
         alignas(64) std::atomic<uint8_t> accessed{0};
 
@@ -72,6 +77,8 @@ public:
             prev.store(kInvalid, std::memory_order_relaxed);
             next.store(kInvalid, std::memory_order_relaxed);
             state.store(State::Loading, std::memory_order_relaxed);
+            persisted.store(0, std::memory_order_relaxed);
+            quarantined.store(0, std::memory_order_relaxed);
             accessed.store(0, std::memory_order_relaxed);
         }
     };
@@ -109,6 +116,16 @@ private:
         size_t slotSize{0};
         size_t bucketCount{0};
         size_t lockStripeCount{0};
+        size_t tailBytes{0};
+        uint32_t tailNodes{0}, tailShards{0}, tailBuckets{0};
+        LeafPolicy policy{LeafPolicy::Clock};
+        uint32_t sessionEntries{0}, decay{1800}, threshold{1};
+        size_t tailMaxBatchBlocks{0}, tailMaxInflightBatches{0};
+        std::atomic<size_t> tailInflightBatches{0};
+        // Counts slots bound to a key, including Loading, Failed and preallocated slots.
+        // Clock replaces bindings in place; a future path that permanently unbinds
+        // a slot must decrement this counter exactly once while holding its claim.
+        std::atomic<size_t> usedSlots{0};
         alignas(64) RankDataDesc rankDescs[kMaxRanks];
         alignas(64) std::atomic<size_t> clockHands[kMaxRanks];
     };
@@ -156,6 +173,12 @@ private:
     static size_t TotalSize(size_t bucketCount, size_t lockStripeCount, size_t slotCount)
     {
         return SlotMetaOffset(bucketCount, lockStripeCount) + sizeof(SlotMeta) * slotCount;
+    }
+
+    static size_t TailOffset(size_t bucketCount, size_t lockStripeCount, size_t slotCount)
+    {
+        return AlignUp(TotalSize(bucketCount, lockStripeCount, slotCount),
+                       TailMetadata::Alignment());
     }
 
     void Bind(void* base, size_t rankCount, size_t slotsPerRank, size_t bucketCount,
@@ -276,6 +299,15 @@ public:
 
     size_t BucketCount() const { return bucketCount_; }
     size_t SlotCount() const { return slotCount_; }
+
+    // The metadata view is process-local; only the pointed-to storage is shared.
+    // Null means this control region was created without tail metadata.
+    void* TailMemory() const
+    {
+        if (base_ == nullptr || Hdr()->tailBytes == 0) { return nullptr; }
+        return static_cast<std::byte*>(base_) + TailOffset(bucketCount_, lockStripeCount_, slotCount_);
+    }
+    size_t TailBytes() const { return base_ == nullptr ? 0 : Hdr()->tailBytes; }
 
 private:
     std::atomic<size_t>* ClockHand(size_t rank) const

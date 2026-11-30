@@ -32,6 +32,7 @@
 #include <string>
 #include <sys/types.h>
 #include <vector>
+#include "session_policy.h"
 #include "logger/logger.h"
 #include "status/status.h"
 #include "type/dictionary.h"
@@ -76,6 +77,19 @@ struct Config {
     std::vector<ssize_t> cpuAffinityCores{};
     /* Aggregation uses one stream for its batched copies. */
     bool ioAggregation{false};
+    bool enableDramTailEviction{false};
+    std::string leafPolicyName{"leaf_clock"};
+    std::string policyTracePath{};
+    uint32_t sessionEntries{65536};
+    uint32_t crossDecaySeconds{1800};
+    uint32_t sharedThreshold{1};
+    uint32_t PolicyEntries() const
+    {
+        const bool track = !policyTracePath.empty() || ParseLeafPolicy(leafPolicyName) >= LeafPolicy::Session;
+        return track ? sessionEntries : 0;
+    }
+    size_t tailMaxBatchBlocks{8192};
+    size_t tailMaxInflightBatches{16};
     size_t localRankSize{8};
     /* Connector-derived hints, never user configuration. deviceNumaNode is the
      * accelerator's real NUMA affinity, absent when topology does not expose
@@ -126,6 +140,14 @@ struct Config {
         dict.GetNumbers("gpu_kv_buffer_sizes", config.gpuKvBufferSizes);
         dict.Get("cpu_affinity_cores", config.cpuAffinityCores);
         dict.Get("cache_io_aggregation", config.ioAggregation);
+        dict.Get("enable_dram_tail_eviction", config.enableDramTailEviction);
+        dict.Get("cache_policy_trace", config.policyTracePath);
+        dict.Get("cache_leaf_policy", config.leafPolicyName);
+        dict.GetNumber("cache_session_entries", config.sessionEntries);
+        dict.GetNumber("cache_cross_decay_seconds", config.crossDecaySeconds);
+        dict.GetNumber("cache_shared_threshold", config.sharedThreshold);
+        dict.GetNumber("cache_tail_max_batch_blocks", config.tailMaxBatchBlocks);
+        dict.GetNumber("cache_tail_max_inflight_batches", config.tailMaxInflightBatches);
         // HMA's FA default must respect the runtime's copy capabilities.
         config.ioAggregation = config.ioAggregation && UCM_RUNTIME_ASCEND_IO_AGGREGATION;
         dict.GetNumber("local_rank_size", config.localRankSize);
@@ -148,6 +170,13 @@ struct Config {
     }
     Status Validate() const
     {
+        if (ParseLeafPolicy(leafPolicyName) == LeafPolicy::Invalid ||
+            (leafPolicyName != "leaf_clock" && !storeBackend) ||
+            (!enableDramTailEviction && (leafPolicyName != "leaf_clock" || !policyTracePath.empty())) ||
+            ((!policyTracePath.empty() || ParseLeafPolicy(leafPolicyName) >= LeafPolicy::Session) && !sessionEntries) ||
+            !crossDecaySeconds || !sharedThreshold) {
+            return Status::InvalidParam("invalid cache leaf policy configuration");
+        }
         if (deviceId < -1) { return Status::InvalidParam("invalid device({})", deviceId); }
         if (uniqueId.empty()) { return Status::InvalidParam("invalid unique id"); }
         for (const auto core : cpuAffinityCores) {
@@ -242,6 +271,8 @@ struct Config {
                 streamNumber);
         UC_INFO("Set {}::CacheSdmaDirect to {}.", ns, sdmaDirect);
         UC_INFO("Set {}::CacheIOAggregation to {}.", ns, ioAggregation);
+        if (enableDramTailEviction) { UC_INFO("Cache leaf policy: {}", leafPolicyName); }
+        UC_INFO("Set {}::EnableDramTailEviction to {}.", ns, enableDramTailEviction);
         UC_INFO("Set {}::UseGdr to {}.", ns, useGdr);
         UC_INFO("Set {}::LocalRankSize to {}.", ns, localRankSize);
         if (detectedNumaNode.has_value()) {

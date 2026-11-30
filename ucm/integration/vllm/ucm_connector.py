@@ -43,6 +43,16 @@ from vllm.v1.outputs import KVConnectorOutput
 from vllm.v1.request import RequestStatus
 
 import ucm.integration.vllm.request_hasher as request_hasher_module
+from ucm.integration.vllm.cache_sessions import CacheSessions
+from ucm.integration.vllm.block_relations import (
+    BlockRelation,
+    apply_tail_eviction_store_config,
+    map_relation_keys,
+    relations_for_slice,
+    select_relations,
+    validate_tail_eviction_config,
+    validate_tail_eviction_scope,
+)
 from ucm.integration.vllm.cache_config import (
     cache_rank_count,
     configure_cache_capacity,
@@ -427,6 +437,7 @@ class RequestMeta:
     num_token_ids: int = 0
     vllm_block_ids: list[int] = field(default_factory=list)
     token_processed: int = 0
+    session_token: int | None = field(default=None, kw_only=True)
 
 
 @dataclass
@@ -438,7 +449,10 @@ class RequestDispatchMeta:
     dump_block_start: int = field(default=0, kw_only=True)
     # Keep this keyword-only so adding the optional async flag does not change
     # positional constructor semantics for connector-specific subclasses.
+    session_token: int | None = field(default=None, kw_only=True)
     load_async: bool = field(default=False, kw_only=True)
+    load_relations: list[BlockRelation] | None = field(default=None, kw_only=True)
+    dump_relations: list[BlockRelation] | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -599,7 +613,7 @@ class KVCacheLayout:
         """Return how many physical rows one vllm block spans in this tensor.
 
         DCP-replicated caches (e.g., the SFA indexer) are allocated with
-        num_blocks × dcp_size rows, so one logical vllm block spans
+        num_blocks 脳 dcp_size rows, so one logical vllm block spans
         dcp_size physical rows; both copy size and block stride must be
         scaled accordingly. DCP-sharded caches (MLA latent, one row per
         block per rank) and the dcp_size == 1 case scale by 1.
@@ -880,7 +894,7 @@ class SharedIndexerKVCacheLayout(KVCacheLayout):
     ) -> list[list[KVCacheSegment]]:
         """Build fixed-width rows shared by CUDA and Ascend layouts."""
         # Ascend SFA allocates the indexer/scale caches DCP-replicated with
-        # num_blocks × dcp_size rows, so each logical vllm_block_id spans
+        # num_blocks 脳 dcp_size rows, so each logical vllm_block_id spans
         # dcp_size physical rows: copy_size and block_stride must be scaled
         # so one vllm_block stores all dcp_size rows (the full 512-token
         # indexer) in a single file. CUDA (vllm) instead shards the indexer
@@ -1705,12 +1719,26 @@ class UCMDirectConnector(KVConnectorBase_V1):
         ucm_config = Config(vllm_config.kv_transfer_config)
         self.engine_id = vllm_config.kv_transfer_config.engine_id
         self.launch_config = ucm_config.get_config()
+        self._tail_relations_enabled = validate_tail_eviction_config(self.launch_config)
+        self.cp_world_size = 1
+        if self._tail_relations_enabled:
+            self._validate_tail_scope()
         _apply_cuda_indexer_io_config(
             self.launch_config,
             kv_cache_config,
             vllm_config.parallel_config.pipeline_parallel_size,
         )
         self.connector_configs = self.launch_config.get("ucm_connectors", [])
+        self._trace_requests_enabled = any(
+            entry.get("ucm_connector_config", {}).get("cache_policy_trace")
+            for entry in self.connector_configs
+        )
+        self._session_policy_enabled = self._trace_requests_enabled or any(
+            entry.get("ucm_connector_config", {}).get("cache_leaf_policy")
+            in {"session_leaf_lru", "ended_private_tail", "scope_d"}
+            for entry in self.connector_configs
+        )
+        self._cache_sessions = CacheSessions() if self._session_policy_enabled else None
         assert len(self.connector_configs) > 0, "no storage connector name in config."
         self.unique_id = self.engine_id
         self.enable_event_sync = self.launch_config.get("enable_event_sync", True)
@@ -1752,6 +1780,7 @@ class UCMDirectConnector(KVConnectorBase_V1):
         self._invalid_block_ids: set[int] = set()
         self._async_dump_req_ids: set[str] = set()
         self._pending_dump_tasks: list[PendingDumpTask] = []
+        self._tail_dump_failure: Optional[BaseException] = None
         request_async_configured = bool(
             self.launch_config.get("use_request_async_load", False)
         )
@@ -1909,8 +1938,23 @@ class UCMDirectConnector(KVConnectorBase_V1):
         name = self.connector_configs[0]["ucm_connector_name"]
         module_path = self.connector_configs[0].get("ucm_connector_module_path", None)
         config = copy.deepcopy(self.connector_configs[0]["ucm_connector_config"])
+        apply_tail_eviction_store_config(self.launch_config, config)
         config.setdefault("share_buffer_enable", self.is_mla)
         config["local_rank_size"] = self._get_world_size()
+        if config.get("enable_dram_tail_eviction"):
+            max_model_len = self._vllm_config.model_config.max_model_len
+            max_load_blocks = (max_model_len + self.chunk_size - 1) // self.chunk_size
+            max_batch_blocks = config.setdefault(
+                "cache_tail_max_batch_blocks", max(8192, max_load_blocks)
+            )
+            if max_batch_blocks < max_load_blocks:
+                raise ValueError(
+                    "cache_tail_max_batch_blocks must cover the longest Load: "
+                    f"configured={max_batch_blocks}, required={max_load_blocks}"
+                )
+            config.setdefault(
+                "cache_tail_max_inflight_batches", max(16, 2 * config["local_rank_size"])
+            )
         self._configure_numa_placement(config)
         self._set_default_shm_buffer_capacity(config)
         if "storage_backends" in config:
@@ -2130,6 +2174,8 @@ class UCMDirectConnector(KVConnectorBase_V1):
         request: "Request",
         num_computed_tokens: int,
     ) -> tuple[int, bool]:
+        tracker = getattr(self, "_cache_sessions", None)
+        token = tracker.admit(request, self.store) if tracker is not None else None
         # A request can be queried again after preemption. Drop scheduler-side
         # state from its previous load attempt before recording a new one.
         self._pending_async_load_dispatches.pop(request.request_id, None)
@@ -2272,6 +2318,7 @@ class UCMDirectConnector(KVConnectorBase_V1):
             external_hit_tokens = max(0, external_hit_tokens - deficit)
 
         self.requests_meta[request.request_id] = RequestMeta(
+            session_token=token,
             ucm_block_ids=ucm_block_ids,
             hbm_hit_block_num=hbm_hit_block_num,
             total_hit_block_num=total_hit_block_num,
@@ -2305,6 +2352,8 @@ class UCMDirectConnector(KVConnectorBase_V1):
         external_start = req_meta.hbm_hit_block_num
         num_external_blocks = math.ceil(num_external_tokens / self.block_size)
         external_end = external_start + num_external_blocks
+        if getattr(self, "_tail_relations_enabled", False):
+            self._validate_tail_scope()
         load_vllm_block_ids = list(vllm_block_ids[external_start:external_end])
         load_ucm_block_ids = list(
             req_meta.ucm_block_ids[
@@ -2328,6 +2377,14 @@ class UCMDirectConnector(KVConnectorBase_V1):
             load_block_ids=(load_ucm_block_ids, load_vllm_block_ids),
             dump_block_ids=([], []),
             load_async=True,
+            session_token=req_meta.session_token,
+            load_relations=(
+                relations_for_slice(
+                    req_meta.ucm_block_ids, external_start, external_end
+                )
+                if getattr(self, "_tail_relations_enabled", False)
+                else None
+            ),
         )
         self._async_load_req_ids.add(request_id)
 
@@ -2351,6 +2408,8 @@ class UCMDirectConnector(KVConnectorBase_V1):
         """
 
         hbm_hit_block_num = req_meta.hbm_hit_block_num
+        if getattr(self, "_tail_relations_enabled", False):
+            self._validate_tail_scope()
         total_hit_block_num = req_meta.total_hit_block_num
         ucm_block_ids = req_meta.ucm_block_ids
         req_meta.vllm_block_ids.extend(vllm_block_ids)
@@ -2388,7 +2447,87 @@ class UCMDirectConnector(KVConnectorBase_V1):
             (load_ucm_block_ids, load_vllm_block_ids),
             (dump_ucm_block_ids, dump_vllm_block_ids),
             dump_block_start=dump_block_start,
+            session_token=req_meta.session_token,
+            load_relations=(
+                relations_for_slice(
+                    ucm_block_ids, hbm_hit_block_num, total_hit_block_num
+                )
+                if need_load
+                else []
+            )
+            if getattr(self, "_tail_relations_enabled", False)
+            else None,
+            dump_relations=(
+                relations_for_slice(
+                    ucm_block_ids,
+                    dump_block_start,
+                    dump_block_start + len(dump_ucm_block_ids),
+                )
+                if dump_ucm_block_ids
+                else []
+            )
+            if getattr(self, "_tail_relations_enabled", False)
+            else None,
         )
+
+    def _validate_tail_scope(self) -> None:
+        # Whitelist exact implementations: HLA, HMA, CP and other subclasses
+        # can override dispatch or submission and do not share this contract.
+        if type(self) not in (UCMDirectConnector, UCMLayerWiseConnector):
+            raise ValueError("tail relations do not support this connector")
+        if self.cp_world_size != 1:
+            raise ValueError("tail relations do not support context parallelism")
+        validate_tail_eviction_scope(
+            self._vllm_config.parallel_config, getattr(self, "_kv_cache_config", None)
+        )
+
+    def _store_block_relations(
+        self, relations: list[BlockRelation] | None, block_ids: list[bytes]
+    ) -> list[BlockRelation] | None:
+        if not getattr(self, "_tail_relations_enabled", False):
+            return None
+        self._validate_tail_scope()
+        if relations is None:
+            raise ValueError("missing block relations in dispatch metadata")
+        selected = select_relations(relations, block_ids)
+        if self.tp_rank % self.tp_size != 0 and not self.is_mla:
+            selected = map_relation_keys(selected, self.request_hasher)
+        return selected
+
+    def _load_relation_options(self, request, block_ids: list[bytes], request_id=None) -> dict:
+        if not getattr(self, "_tail_relations_enabled", False):
+            return {}
+        relations = self._store_block_relations(request.load_relations, block_ids)
+        token = getattr(request, "session_token", None)
+        if token is not None and relations:
+            self.store.observe_session(token, [child for child, _ in relations])
+        options = {} if relations is None else {"block_relations": relations}
+        if getattr(self, "_trace_requests_enabled", False):
+            options["trace_requests"] = [(request_id, token, [child for child, _ in relations])]
+        return options
+
+    def _dump_relation_options(self, metadata, request_ids, store_block_ids) -> dict:
+        if not getattr(self, "_tail_relations_enabled", False):
+            return {}
+        relations = []
+        trace_requests = []
+        submitted = set(store_block_ids)
+        for request_id in request_ids:
+            request = metadata.request_meta[request_id]
+            block_ids, _ = self._get_rank_dump_blocks(request)
+            selected = self._store_block_relations(request.dump_relations, block_ids)
+            relations.extend(selected)
+            token = getattr(request, "session_token", None)
+            if token is not None or getattr(self, "_trace_requests_enabled", False):
+                actual = [child for child, _ in selected if child in submitted]
+                if token is not None:
+                    self.store.observe_session(token, actual)
+                if getattr(self, "_trace_requests_enabled", False):
+                    trace_requests.append((request_id, token, actual))
+        options = {"block_relations": select_relations(relations, store_block_ids)}
+        if trace_requests:
+            options["trace_requests"] = trace_requests
+        return options
 
     def build_connector_meta(
         self, scheduler_output: SchedulerOutput
@@ -2529,6 +2668,7 @@ class UCMDirectConnector(KVConnectorBase_V1):
                     shard_indexs,
                     total_ptrs,
                     distribute_backend_load=self.is_mla,
+                    **self._load_relation_options(request, ucm_block_ids, request_id),
                 )
                 if request.load_async:
                     self._pending_load_tasks[request_id] = PendingLoadTask(
@@ -2600,7 +2740,12 @@ class UCMDirectConnector(KVConnectorBase_V1):
     def _wait_pending_dump_task(self, pending_dump_task: PendingDumpTask) -> None:
         wait_start_ms = time.perf_counter() * 1000
         try:
-            self._rank_consistency.wait_dump(pending_dump_task.task)
+            if getattr(self, "_tail_relations_enabled", False):
+                self._rank_consistency.wait_dump(
+                    pending_dump_task.task, propagate_unhealthy=True
+                )
+            else:
+                self._rank_consistency.wait_dump(pending_dump_task.task)
             wait_end_ms = time.perf_counter() * 1000
             stats = {}
             if pending_dump_task.wait_for_save_start_ms > 0:
@@ -2624,6 +2769,19 @@ class UCMDirectConnector(KVConnectorBase_V1):
             self.device.destroy_event_handle(pending_dump_task.event_handle)
             pending_dump_task.event_handle = 0
 
+    def _remember_tail_dump_failure(self, stage: str, error: BaseException) -> None:
+        if getattr(self, "_tail_relations_enabled", False) and getattr(
+            self, "_tail_dump_failure", None
+        ) is None:
+            failure = RuntimeError(f"DRAM tail eviction dump {stage} failed: {error}")
+            failure.__cause__ = error
+            self._tail_dump_failure = failure
+
+    def _raise_tail_dump_failure(self) -> None:
+        failure = getattr(self, "_tail_dump_failure", None)
+        if getattr(self, "_tail_relations_enabled", False) and failure is not None:
+            raise failure
+
     def _poll_pending_dump_tasks(self) -> None:
         remaining_tasks: list[PendingDumpTask] = []
         for pending_dump_task in self._pending_dump_tasks:
@@ -2633,7 +2791,18 @@ class UCMDirectConnector(KVConnectorBase_V1):
                     continue
             except Exception as e:
                 logger.error(f"check dump kv cache failed. {type(e).__name__}: {e}")
-                remaining_tasks.append(pending_dump_task)
+                if getattr(self, "_tail_relations_enabled", False):
+                    # Drain the task before releasing its device event. The
+                    # Store's Wait owns cancellation and completion cleanup.
+                    try:
+                        self._wait_pending_dump_task(pending_dump_task)
+                    except Exception as wait_error:
+                        logger.error_limit(
+                            f"wait for dump kv cache failed. {type(wait_error).__name__}: {wait_error}"
+                        )
+                    self._remember_tail_dump_failure("check", e)
+                else:
+                    remaining_tasks.append(pending_dump_task)
                 continue
 
             try:
@@ -2644,8 +2813,10 @@ class UCMDirectConnector(KVConnectorBase_V1):
                 logger.error_limit(
                     f"wait for dump kv cache failed. {type(e).__name__}: {e}"
                 )
+                self._remember_tail_dump_failure("wait", e)
 
         self._pending_dump_tasks = remaining_tasks
+        self._raise_tail_dump_failure()
 
     def _flush_pending_dump_tasks(self, request_ids: Optional[set[str]] = None) -> None:
         pending_dump_tasks = self._pending_dump_tasks
@@ -2663,7 +2834,9 @@ class UCMDirectConnector(KVConnectorBase_V1):
                 logger.error_limit(
                     f"wait for dump kv cache failed. {type(e).__name__}: {e}"
                 )
+                self._remember_tail_dump_failure("wait", e)
         self._pending_dump_tasks = remaining_tasks
+        self._raise_tail_dump_failure()
 
     def handle_preemptions(
         self,
@@ -2734,11 +2907,16 @@ class UCMDirectConnector(KVConnectorBase_V1):
                     total_ptrs,
                     event_handle,
                     positions=total_positions,
+                    **self._dump_relation_options(
+                        metadata, dump_request_ids, total_ucm_block_ids
+                    ),
                 )
             except Exception as e:
                 logger.error(f"dump kv cache failed. {type(e).__name__}: {e}")
                 if self.enable_event_sync and event_handle and self.device is not None:
                     self.device.destroy_event_handle(event_handle)
+                self._remember_tail_dump_failure("submit", e)
+                self._raise_tail_dump_failure()
                 return
 
             save_bytes = num_saved_block * self.block_data_size
@@ -2787,6 +2965,10 @@ class UCMDirectConnector(KVConnectorBase_V1):
         return meta
 
     def update_connector_output(self, connector_output: KVConnectorOutput):
+        tracker = getattr(self, "_cache_sessions", None)
+        if tracker is not None:
+            for rid in getattr(connector_output, "finished_sending", None) or ():
+                tracker.finish(rid, self.store)
         meta = getattr(connector_output, "kv_connector_worker_meta", None)
         if meta is None:
             return
@@ -2817,7 +2999,11 @@ class UCMDirectConnector(KVConnectorBase_V1):
     ) -> tuple[bool, dict[str, Any] | None]:
         if request.request_id in self._async_dump_req_ids:
             self._async_dump_req_ids.discard(request.request_id)
+            # The final worker can still submit session observations for this request.
             return True, None
+        tracker = getattr(self, "_cache_sessions", None)
+        if tracker is not None:
+            tracker.finish(request.request_id, self.store)
         return False, None
 
     def request_finished_all_groups(
@@ -2872,18 +3058,8 @@ class UCMDirectConnector(KVConnectorBase_V1):
         async_finished_req_ids = finished_req_ids & self._async_dump_req_ids
 
         if async_finished_req_ids:
-            remaining_tasks: list[PendingDumpTask] = []
-            for pending_dump_task in self._pending_dump_tasks:
-                if pending_dump_task.request_ids & async_finished_req_ids:
-                    try:
-                        self._wait_pending_dump_task(pending_dump_task)
-                    except Exception as e:
-                        logger.error_limit(
-                            f"wait for dump kv cache failed. {type(e).__name__}: {e}"
-                        )
-                else:
-                    remaining_tasks.append(pending_dump_task)
-            self._pending_dump_tasks = remaining_tasks
+            self._flush_pending_dump_tasks(async_finished_req_ids)
+        self._raise_tail_dump_failure()
 
         self._rank_consistency.finish_dump(async_finished_req_ids)
         self._async_dump_req_ids.difference_update(async_finished_req_ids)
@@ -3148,6 +3324,9 @@ class UCMLayerWiseConnector(UCMDirectConnector):
                 layer_ptrs,
                 event_handle,
                 positions=positions,
+                **self._dump_relation_options(
+                    metadata, dump_request_ids, total_ucm_block_ids
+                ),
             )
             self._pending_dump_tasks.append(
                 PendingDumpTask(
@@ -3167,6 +3346,8 @@ class UCMLayerWiseConnector(UCMDirectConnector):
             self._record_counter("connector_dump_submit_errors_total")
             if self.enable_event_sync and event_handle and self.device is not None:
                 self.device.destroy_event_handle(event_handle)
+            self._remember_tail_dump_failure("submit", e)
+            self._raise_tail_dump_failure()
             return False
 
     def _submit_request_load_tasks_for_layer(
@@ -3198,6 +3379,9 @@ class UCMLayerWiseConnector(UCMDirectConnector):
                     shard_indexs,
                     layer_ptrs,
                     distribute_backend_load=self.is_mla,
+                    **self._load_relation_options(
+                        metadata.request_meta[request_id], ucm_block_ids, request_id
+                    ),
                 )
                 self.load_tasks[layer_id][request_id] = task
                 submitted = True
@@ -3794,6 +3978,13 @@ class UCMConnector(KVConnectorBase_V1, SupportsHMA):
         ucm_config = Config(vllm_config.kv_transfer_config)
         self.engine_id = vllm_config.kv_transfer_config.engine_id.rsplit("_dp", 1)[0]
         self.launch_config = ucm_config.get_config()
+        tail_enabled = validate_tail_eviction_config(self.launch_config)
+        if tail_enabled:
+            validate_tail_eviction_scope(vllm_config.parallel_config, kv_cache_config)
+            if self.launch_config.get("use_lite", False) or self.launch_config.get(
+                "use_inference_duration_monitor", False
+            ):
+                raise ValueError("tail eviction does not support this connector")
         _apply_cuda_indexer_io_config(
             self.launch_config,
             kv_cache_config,
@@ -4042,6 +4233,17 @@ class UCMConnector(KVConnectorBase_V1, SupportsHMA):
             labelnames,
             per_engine_labelvalues,
         )
+
+    def policy_snapshot(self) -> dict[str, float]:
+        return self.connector.store.policy_snapshot()
+
+    def open_session(self) -> int:
+        """Call on the owning scheduler and pass the token in kv_transfer_params."""
+        return self.connector.store.open_session()
+
+    def complete_session(self, token: int) -> None:
+        """Notify Cache only when serving has ended this session epoch."""
+        self.connector.store.complete_session(token)
 
     @_record_connector_interface_duration
     def get_num_new_matched_tokens(
