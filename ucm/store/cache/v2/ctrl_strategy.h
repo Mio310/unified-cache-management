@@ -29,6 +29,7 @@
 #include <thread>
 #include "ctrl_layout.h"
 #include "global_config.h"
+#include "session_gate.h"
 #include "ipc/fd_socket.h"
 #include "ipc/mem_fd.h"
 #include "status/status.h"
@@ -105,12 +106,17 @@ private:
         if (s.Failure()) { return s; }
         auto slotCount = dims.rankCount * dims.slotsPerRank;
         auto lockCount = CtrlLayout::LockStripeCount(dims.bucketCount);
-        auto totalSize = CtrlLayout::TotalSize(dims.bucketCount, lockCount, slotCount);
+        auto totalSize = MappedSize(cfg, dims.bucketCount, lockCount, slotCount);
         s = ctrlMem_.Create("ucm_cache2_ctrl", totalSize);
         if (s.Failure()) { return s; }
         layout_.Bind(ctrlMem_.Addr(), dims.rankCount, dims.slotsPerRank, dims.bucketCount,
                      lockCount);
         layout_.InitHeader(dims.slotSize);
+        const auto sessionEntries = cfg.EffectiveSessionEntries();
+        if (sessionEntries > 0) {
+            SessionGate::Create(layout_.SessionRegion(), sessionEntries, cfg.leafPolicy,
+                                cfg.sessionDecaySeconds, cfg.sessionHotThreshold);
+        }
         layout_.MarkReady();
         acceptThread_ =
             std::thread([this, joinerCount = dims.rankCount] { AcceptLoop(joinerCount); });
@@ -164,10 +170,19 @@ private:
         }
 
         auto slotCount = rankCount * slotsPerRank;
-        s = ctrlMem_.Remap(CtrlLayout::TotalSize(bucketCount, lockCount, slotCount));
+        s = ctrlMem_.Remap(MappedSize(cfg, bucketCount, lockCount, slotCount));
         if (s.Failure()) { return s; }
         layout_.Bind(ctrlMem_.Addr(), rankCount, slotsPerRank, bucketCount, lockCount);
         return Status::OK();
+    }
+
+    static size_t MappedSize(const Config& cfg, size_t bucketCount, size_t lockCount,
+                             size_t slotCount)
+    {
+        const auto entries = cfg.EffectiveSessionEntries();
+        if (entries == 0) { return CtrlLayout::TotalSize(bucketCount, lockCount, slotCount); }
+        return CtrlLayout::SessionOffset(bucketCount, lockCount, slotCount) +
+               SessionGate::Bytes(entries);
     }
 
     void AcceptLoop(size_t joinerCount)

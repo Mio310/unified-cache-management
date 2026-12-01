@@ -33,6 +33,7 @@
 #include <sys/types.h>
 #include <vector>
 #include "logger/logger.h"
+#include "session_policy.h"
 #include "status/status.h"
 #include "type/dictionary.h"
 #include "ucmstore_v1.h"
@@ -85,6 +86,20 @@ struct Config {
     std::optional<int32_t> detectedNumaNode{};
     std::optional<int64_t> fallbackNumaRank{};
     std::optional<int64_t> fallbackNumaRankCount{};
+    /* leaf_clock keeps the historical CLOCK sweep. Any other policy installs
+     * the shared session table and lets the sweep skip protected slots. */
+    std::string leafPolicyName{"leaf_clock"};
+    LeafPolicy leafPolicy{LeafPolicy::Clock};
+    uint32_t sessionEntries{0};
+    uint32_t sessionSkipBudget{32};
+    double sessionDecaySeconds{1800};
+    double sessionHotThreshold{2};
+
+    uint32_t EffectiveSessionEntries() const noexcept
+    {
+        if (leafPolicy == LeafPolicy::Clock || leafPolicy == LeafPolicy::Invalid) { return 0; }
+        return sessionEntries == 0 ? 65536u : sessionEntries;
+    }
 
     /* SDMA Direct needs one descriptor per stream, so its unconfigured default
      * is higher than the plain path's; an explicit cache_stream_number wins. */
@@ -143,6 +158,20 @@ struct Config {
             int64_t numaRankCount = 0;
             dict.GetNumber("cache_fallback_numa_rank_count", numaRankCount);
             config.fallbackNumaRankCount = numaRankCount;
+        }
+        dict.Get("cache_leaf_policy", config.leafPolicyName);
+        config.leafPolicy = ParseLeafPolicy(config.leafPolicyName);
+        dict.GetNumber("cache_session_entries", config.sessionEntries);
+        dict.GetNumber("cache_session_skip_budget", config.sessionSkipBudget);
+        if (dict.Contains("cache_session_decay_s")) {
+            size_t decay = 0;
+            dict.GetNumber("cache_session_decay_s", decay);
+            config.sessionDecaySeconds = static_cast<double>(decay);
+        }
+        if (dict.Contains("cache_session_hot_threshold")) {
+            size_t threshold = 0;
+            dict.GetNumber("cache_session_hot_threshold", threshold);
+            config.sessionHotThreshold = static_cast<double>(threshold);
         }
         return config;
     }
@@ -210,6 +239,22 @@ struct Config {
             return Status::InvalidParam("fallback numa rank({}) is outside rank count({})",
                                         *fallbackNumaRank, *fallbackNumaRankCount);
         }
+        if (leafPolicy == LeafPolicy::Invalid) {
+            return Status::InvalidParam("invalid cache_leaf_policy({})", leafPolicyName);
+        }
+        if (EffectiveSessionEntries() > (1u << 20)) {
+            return Status::InvalidParam("invalid cache_session_entries({})", sessionEntries);
+        }
+        if (sessionSkipBudget == 0) {
+            return Status::InvalidParam("invalid cache_session_skip_budget({})", sessionSkipBudget);
+        }
+        if (sessionDecaySeconds <= 0) {
+            return Status::InvalidParam("invalid cache_session_decay_s({})", sessionDecaySeconds);
+        }
+        if (sessionHotThreshold < 0) {
+            return Status::InvalidParam("invalid cache_session_hot_threshold({})",
+                                        sessionHotThreshold);
+        }
         return Status::OK();
     }
     void Show() const
@@ -253,6 +298,11 @@ struct Config {
         if (fallbackNumaRankCount.has_value()) {
             UC_INFO("Set {}::FallbackNumaRankCount to {}.", ns, *fallbackNumaRankCount);
         }
+        UC_INFO("Set {}::LeafPolicy to {}.", ns, leafPolicyName);
+        UC_INFO("Set {}::SessionEntries to {}.", ns, EffectiveSessionEntries());
+        UC_INFO("Set {}::SessionSkipBudget to {}.", ns, sessionSkipBudget);
+        UC_INFO("Set {}::SessionDecaySeconds to {}.", ns, sessionDecaySeconds);
+        UC_INFO("Set {}::SessionHotThreshold to {}.", ns, sessionHotThreshold);
     }
 };
 

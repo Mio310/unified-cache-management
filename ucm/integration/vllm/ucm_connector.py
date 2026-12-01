@@ -292,6 +292,30 @@ def _record_counter(name: str, value: float = 1.0) -> None:
 _UNMARKED_PREFIX_DEPTH = 0xFFFFFFFF
 
 
+def _request_session_key(request) -> str | None:
+    """Conversation id supplied by the caller. A vLLM request id is not one."""
+    for name in ("session_id", "conversation_id"):
+        value = getattr(request, name, None)
+        if value:
+            return str(value)
+    params = getattr(request, "sampling_params", None)
+    extra = getattr(params, "extra_args", None) if params is not None else None
+    if isinstance(extra, dict):
+        for name in ("session_id", "conversation_id"):
+            value = extra.get(name)
+            if value:
+                return str(value)
+    return None
+
+
+def _request_session_done(request) -> bool:
+    if getattr(request, "session_done", False):
+        return True
+    params = getattr(request, "sampling_params", None)
+    extra = getattr(params, "extra_args", None) if params is not None else None
+    return bool(extra.get("session_done")) if isinstance(extra, dict) else False
+
+
 def _record_connector_interface_duration(func):
     metric_name = f"connector_{func.__name__}_duration_ms"
 
@@ -427,6 +451,7 @@ class RequestMeta:
     num_token_ids: int = 0
     vllm_block_ids: list[int] = field(default_factory=list)
     token_processed: int = 0
+    session_token: int = 0
 
 
 @dataclass
@@ -436,6 +461,7 @@ class RequestDispatchMeta:
     ]  # [0] mean ucm_block_ids, [1] means vllm_block_ids
     dump_block_ids: tuple[list[bytes], list[int]]
     dump_block_start: int = field(default=0, kw_only=True)
+    session_token: int = field(default=0, kw_only=True)
     # Keep this keyword-only so adding the optional async flag does not change
     # positional constructor semantics for connector-specific subclasses.
     load_async: bool = field(default=False, kw_only=True)
@@ -1894,6 +1920,94 @@ class UCMDirectConnector(KVConnectorBase_V1):
         cp = getattr(self, "cp_world_size", 1) or 1
         return [(start + j // cp) for j in range(count)]
 
+    def _chain_depths(self, start_block: int, count: int) -> list[int]:
+        cp = getattr(self, "cp_world_size", 1) or 1
+        return [start_block + index // cp for index in range(count)]
+
+    def _ensure_session(self, request) -> int:
+        """Reuse one cache-store token for a caller-supplied conversation id."""
+        if getattr(self, "_session_tracking", True) is False:
+            return 0
+        if not hasattr(self.store, "open_session"):
+            self._session_tracking = False
+            return 0
+        key = _request_session_key(request)
+        if not key:
+            return 0
+        sessions = getattr(self, "_sessions", None)
+        if sessions is None:
+            self._sessions = {}
+            sessions = self._sessions
+        now = time.monotonic()
+        found = sessions.get(key)
+        if found is not None:
+            sessions[key] = (found[0], now)
+            return found[0]
+        try:
+            token = int(self.store.open_session())
+        except Exception as exc:
+            logger.info_once(
+                "UCM session tracking is unavailable. "
+                f"{type(exc).__name__}: {exc}"
+            )
+            self._session_tracking = False
+            return 0
+        if token == 0:
+            self._session_tracking = False
+            return 0
+        sessions[key] = (token, now)
+        return token
+
+    def _observe_session(self, token: int, block_ids: list[bytes], positions: list[int]) -> None:
+        if not token or not block_ids or not hasattr(self.store, "observe_session"):
+            return
+        try:
+            self.store.observe_session(token, block_ids, positions)
+        except Exception as exc:
+            logger.warning(
+                "UCM session observe failed. " f"{type(exc).__name__}: {exc}"
+            )
+
+    def _maybe_complete_session(self, request) -> None:
+        # Workers share the cache domain, but only the scheduler owns the
+        # conversation lifetime. Request completion itself leaves the token open.
+        if self.device_id >= 0 or not _request_session_done(request):
+            return
+        meta = self.requests_meta.get(request.request_id)
+        token = getattr(meta, "session_token", 0) if meta is not None else 0
+        key = _request_session_key(request)
+        sessions = getattr(self, "_sessions", {})
+        if not token and key in sessions:
+            token = sessions[key][0]
+        if not token or not hasattr(self.store, "complete_session"):
+            return
+        try:
+            self.store.complete_session(token)
+        except Exception as exc:
+            logger.warning(
+                "UCM session complete failed. " f"{type(exc).__name__}: {exc}"
+            )
+        if key:
+            sessions.pop(key, None)
+
+    def _expire_idle_sessions(self) -> None:
+        idle = float(self.launch_config.get("session_idle_seconds", 0) or 0)
+        sessions = getattr(self, "_sessions", None)
+        if idle <= 0 or not sessions or self.device_id >= 0:
+            return
+        if not hasattr(self.store, "complete_session"):
+            return
+        now = time.monotonic()
+        expired = [key for key, (_, seen) in sessions.items() if now - seen >= idle]
+        for key in expired:
+            token, _ = sessions.pop(key)
+            try:
+                self.store.complete_session(token)
+            except Exception as exc:
+                logger.warning(
+                    "UCM idle session complete failed. " f"{type(exc).__name__}: {exc}"
+                )
+
     def _create_store(
         self,
         kv_cache_layout: Optional[KVCacheLayout],
@@ -2277,7 +2391,15 @@ class UCMDirectConnector(KVConnectorBase_V1):
             total_hit_block_num=total_hit_block_num,
             num_token_ids=len(request.all_token_ids),
             token_processed=hbm_hit_block_num * self.block_size + external_hit_tokens,
+            session_token=self._ensure_session(request),
         )
+        req_meta = self.requests_meta[request.request_id]
+        if req_meta.session_token and ucm_block_ids:
+            self._observe_session(
+                req_meta.session_token,
+                ucm_block_ids,
+                self._chain_depths(0, len(ucm_block_ids)),
+            )
 
         load_async = self.use_request_async_load and external_hit_tokens > 0
         return external_hit_tokens, load_async
@@ -2388,11 +2510,13 @@ class UCMDirectConnector(KVConnectorBase_V1):
             (load_ucm_block_ids, load_vllm_block_ids),
             (dump_ucm_block_ids, dump_vllm_block_ids),
             dump_block_start=dump_block_start,
+            session_token=req_meta.session_token,
         )
 
     def build_connector_meta(
         self, scheduler_output: SchedulerOutput
     ) -> KVConnectorMetadata:
+        self._expire_idle_sessions()
         requests_dispatch_meta = {}
         # for new request, we need to load and dump
         for request in scheduler_output.scheduled_new_reqs:
@@ -2717,7 +2841,11 @@ class UCMDirectConnector(KVConnectorBase_V1):
                 ]
             total_ucm_block_ids.extend(store_block_ids)
             total_vllm_block_ids.extend(vllm_block_ids)
-            total_positions.extend(self._dump_positions(request, len(store_block_ids)))
+            dump_positions = self._dump_positions(request, len(store_block_ids))
+            total_positions.extend(dump_positions)
+            self._observe_session(
+                getattr(request, "session_token", 0), store_block_ids, dump_positions
+            )
 
         if is_save:
             event_handle = 0
@@ -2817,6 +2945,7 @@ class UCMDirectConnector(KVConnectorBase_V1):
         request: "Request",
         block_ids: list[int],
     ) -> tuple[bool, dict[str, Any] | None]:
+        self._maybe_complete_session(request)
         if request.request_id in self._async_dump_req_ids:
             self._async_dump_req_ids.discard(request.request_id)
             return True, None
@@ -3357,6 +3486,12 @@ class UCMLayerWiseConnector(UCMDirectConnector):
                 ]
             total_ucm_block_ids.extend(store_block_ids)
             total_vllm_block_ids.extend(vllm_block_ids)
+            if not self._dumped_layer_ids:
+                self._observe_session(
+                    getattr(request, "session_token", 0),
+                    store_block_ids,
+                    self._dump_positions(request, len(store_block_ids)),
+                )
 
         if dump_request_ids:
             submitted = self._submit_layerwise_dump_task(

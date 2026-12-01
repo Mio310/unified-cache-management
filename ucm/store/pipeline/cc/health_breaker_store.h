@@ -55,6 +55,10 @@ public:
     Expected<ssize_t> LookupOnPrefix(const Detail::BlockId* blocks, size_t num) override;
     Expected<ssize_t> LookupOnReverse(const Detail::BlockId* blocks, size_t num) override;
     void Prefetch(const Detail::BlockId* blocks, size_t num) override;
+    Expected<uint64_t> OpenSession() override;
+    Status ObserveSession(uint64_t token, const Detail::BlockId* blocks, const uint32_t* depths,
+                          size_t num) override;
+    Status CompleteSession(uint64_t token) override;
     Status CheckHealth() override;
     Expected<Detail::TaskHandle> Load(Detail::TaskDesc task) override;
     Expected<Detail::TaskHandle> LoadOnToken(

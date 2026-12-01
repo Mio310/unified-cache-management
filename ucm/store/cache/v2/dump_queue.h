@@ -234,6 +234,7 @@ private:
                 }
                 ++copiedShards;
             }
+            buffer_->NoteDepth(shard.owner, shard.prefixPosition);
             if (backend_ != nullptr && hostAccessible) {
                 backendDesc.push_back(Detail::Shard{shard.owner, shard.index, {pinned.Data()},
                                                     shard.prefixPosition});

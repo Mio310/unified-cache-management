@@ -42,6 +42,7 @@
 #include "data_strategy.h"
 #include "global_config.h"
 #include "metrics_api.h"
+#include "session_gate.h"
 #include "status/status.h"
 #include "type/types.h"
 
@@ -91,6 +92,9 @@ class Buffer {
     // captured before evictMu_ was taken.
     std::unordered_map<size_t, EvictKey> evictByIndex_;
     std::unordered_set<size_t> evictFreeMembers_;
+    SessionGate session_{};
+    bool sessionActive_{false};
+    size_t sessionSkipBudget_{32};
 
     static constexpr size_t kPinSpinFast{64};
 
@@ -183,6 +187,8 @@ public:
         shardsPerBlock_ = cfg.blockSize / slotSize_;
         bucketCount_ = layout.BucketCount();
         reservedSlots_ = cfg.loadExclusiveBufferNumber / rankCount_;
+        sessionSkipBudget_ = cfg.sessionSkipBudget;
+        if (cfg.EffectiveSessionEntries() > 0) { BindSession(layout.SessionRegion(), sessionSkipBudget_); }
 
         if (cfg.deviceId < 0) { return Status::OK(); }
         if (reservedSlots_ >= slotsPerRank_) {
@@ -312,6 +318,39 @@ public:
                 if (iNode != kInvalid) { MarkAccessedHot(layout.SlotMetaArr()[iNode], iNode); }
             }
         }
+    }
+
+    void BindSession(void* region, size_t skipBudget)
+    {
+        session_.Bind(region);
+        sessionActive_ = session_.Bound();
+        sessionSkipBudget_ = skipBudget;
+    }
+
+    Expected<uint64_t> OpenSession()
+    {
+        if (!sessionActive_) { return Status::Unsupported(); }
+        const auto token = session_.Open();
+        if (token == 0) { return Status::NoSpace(); }
+        return uint64_t{token};
+    }
+
+    Status ObserveSession(uint64_t token, const Detail::BlockId* blocks, const uint32_t* depths,
+                          size_t num)
+    {
+        if (!sessionActive_) { return Status::Unsupported(); }
+        return session_.Observe(token, blocks, depths, num);
+    }
+
+    Status CompleteSession(uint64_t token)
+    {
+        if (!sessionActive_) { return Status::Unsupported(); }
+        return session_.Complete(token);
+    }
+
+    void NoteDepth(const Detail::BlockId& block, uint32_t depth)
+    {
+        if (sessionActive_) { session_.NoteDepth(block, depth); }
     }
 
     size_t MyRank() const { return myRank_; }
@@ -656,9 +695,14 @@ private:
     }
 
     EvictSet::iterator FindEvictSlot(EvictSet& from, EvictSet& other, CtrlLayout& layout,
-                                     size_t begin, size_t end, bool wantHot)
+                                     size_t begin, size_t end, bool wantHot,
+                                     const std::unordered_set<size_t>* deferred)
     {
         for (auto it = from.begin(); it != from.end();) {
+            if (deferred != nullptr && deferred->find(it->index) != deferred->end()) {
+                ++it;
+                continue;
+            }
             if (it->index < begin || it->index >= end) {
                 ++it;
                 continue;
@@ -721,23 +765,61 @@ private:
         return index;
     }
 
+    bool SessionSpares(CtrlLayout& layout, size_t index, size_t& skips)
+    {
+        if (!sessionActive_) { return false; }
+        auto& meta = layout.SlotMetaArr()[index];
+        if (meta.hash.load(std::memory_order_relaxed) == kInvalid) { return false; }
+        Detail::BlockId block{};
+        size_t words[2] = {meta.key[0].load(std::memory_order_relaxed),
+                           meta.key[1].load(std::memory_order_relaxed)};
+        std::memcpy(block.data(), words, sizeof(block));
+        return session_.Spare(block, skips);
+    }
+
+    size_t DetachDeferred(CtrlLayout& layout, const std::unordered_set<size_t>& deferred)
+    {
+        const EvictKey* best = nullptr;
+        for (const auto index : deferred) {
+            auto it = evictByIndex_.find(index);
+            if (it == evictByIndex_.end()) { continue; }
+            if (best == nullptr || EvictOrder{}(it->second, *best)) { best = &it->second; }
+        }
+        if (best == nullptr) { return kInvalid; }
+        const auto index = best->index;
+        layout.SlotMetaArr()[index].accessed.store(0, std::memory_order_relaxed);
+        EraseEvictIndexLocked(index);
+        return index;
+    }
+
     size_t SelectOccupiedLocked(CtrlLayout& layout, size_t begin, size_t end)
     {
-        auto hot = FindEvictSlot(evictHot_, evictCold_, layout, begin, end, true);
-        auto cold = FindEvictSlot(evictCold_, evictHot_, layout, begin, end, false);
-        if (hot == evictHot_.end() && cold == evictCold_.end()) { return kInvalid; }
-        // Deepest unpinned block wins. Equal depth keeps the lower slot index.
-        // A hot tail is cleared and taken in this same choice.
-        if (cold == evictCold_.end()) {
-            layout.SlotMetaArr()[hot->index].accessed.store(0, std::memory_order_relaxed);
-            return DetachEvictIndex(hot);
+        size_t skips = sessionActive_ ? sessionSkipBudget_ : 0;
+        std::unordered_set<size_t> deferred;
+        for (;;) {
+            auto hot = FindEvictSlot(evictHot_, evictCold_, layout, begin, end, true, &deferred);
+            auto cold = FindEvictSlot(evictCold_, evictHot_, layout, begin, end, false, &deferred);
+            if (hot == evictHot_.end() && cold == evictCold_.end()) {
+                return deferred.empty() ? kInvalid : DetachDeferred(layout, deferred);
+            }
+            // Deepest unpinned block wins. Equal depth keeps the lower slot index.
+            // A hot tail is cleared and taken in this same choice.
+            const bool coldWins =
+                cold != evictCold_.end() &&
+                (hot == evictHot_.end() || cold->position > hot->position ||
+                 (cold->position == hot->position && cold->index < hot->index));
+            auto winner = coldWins ? cold : hot;
+            // Live and recently shared blocks stay while the skip budget remains.
+            // A full rank of protected blocks still yields the deepest one.
+            if (SessionSpares(layout, winner->index, skips)) {
+                deferred.insert(winner->index);
+                continue;
+            }
+            if (!coldWins) {
+                layout.SlotMetaArr()[winner->index].accessed.store(0, std::memory_order_relaxed);
+            }
+            return DetachEvictIndex(winner);
         }
-        if (hot == evictHot_.end() || cold->position > hot->position ||
-            (cold->position == hot->position && cold->index < hot->index)) {
-            return DetachEvictIndex(cold);
-        }
-        layout.SlotMetaArr()[hot->index].accessed.store(0, std::memory_order_relaxed);
-        return DetachEvictIndex(hot);
     }
 
     // A free-list pop is undone when the claim CAS loses. Re-read under evictMu_:

@@ -252,6 +252,34 @@ public:
         BufferArrayView<Detail::BlockId> idArr{ids};
         StoreBack()->Prefetch(idArr.data, idArr.num);
     }
+    uint64_t OpenSession()
+    {
+        auto res = StoreBack()->OpenSession();
+        if (res) { return res.Value(); }
+        ThrowError(res.Error());
+    }
+    void ObserveSession(uint64_t token, const pybind11::buffer& ids,
+                        const pybind11::object& depths = pybind11::none())
+    {
+        BufferArrayView<Detail::BlockId> idArr{ids};
+        std::vector<uint32_t> stored;
+        const uint32_t* depthPtr = nullptr;
+        if (!depths.is_none()) {
+            const auto depthBuffer = pybind11::cast<pybind11::buffer>(depths);
+            BufferArrayView<uint32_t> depthArr{depthBuffer};
+            if (depthArr.num != idArr.num) {
+                ThrowIfFailed(Status::InvalidParam("depths dim: {} != ids dim: {}", depthArr.num,
+                                                   idArr.num));
+            }
+            stored.assign(depthArr.data, depthArr.data + depthArr.num);
+            depthPtr = stored.data();
+        }
+        ThrowIfFailed(StoreBack()->ObserveSession(token, idArr.data, depthPtr, idArr.num));
+    }
+    void CompleteSession(uint64_t token)
+    {
+        ThrowIfFailed(StoreBack()->CompleteSession(token));
+    }
     Detail::TaskHandle Load(const pybind11::buffer& ids, const pybind11::buffer& indexes,
                             const pybind11::buffer& addrs, uintptr_t prerequisite_handle = 0,
                             bool distribute_backend_load = false)
@@ -317,6 +345,10 @@ PYBIND11_MODULE(ucmpipelinestore, m)
     s.def("LookupOnPrefix", &PipelineStore::LookupOnPrefix, py::arg("ids").noconvert());
     s.def("LookupOnReverse", &PipelineStore::LookupOnReverse, py::arg("ids").noconvert());
     s.def("Prefetch", &PipelineStore::Prefetch, py::arg("ids").noconvert());
+    s.def("OpenSession", &PipelineStore::OpenSession);
+    s.def("ObserveSession", &PipelineStore::ObserveSession, py::arg("token"),
+          py::arg("ids").noconvert(), py::arg("depths") = py::none());
+    s.def("CompleteSession", &PipelineStore::CompleteSession, py::arg("token"));
     s.def("Load", &PipelineStore::Load, py::arg("ids").noconvert(), py::arg("indexes").noconvert(),
           py::arg("addrs").noconvert(), py::arg("prerequisite_handle") = 0,
           py::arg("distribute_backend_load") = false);

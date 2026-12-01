@@ -795,5 +795,47 @@ TEST(Cache2BufferPrefixTailTest, DramUsageAndEvictionMetricsFollowOccupiedSlots)
     EXPECT_DOUBLE_EQ(gauges.at("cache_dram_usage_ratio"), 1.0);
 }
 
+TEST(Cache2BufferSession, ScopeDReusesEndedTailBeforeActiveHead)
+{
+    constexpr size_t kSlots = 2;
+    constexpr size_t kBuckets = 8;
+    constexpr size_t kLocks = 4;
+    const auto bytes =
+        CtrlLayout::SessionOffset(kBuckets, kLocks, kSlots) + SessionGate::Bytes(32);
+    auto* memory = ::operator new(bytes, std::align_val_t{64});
+    Buffer buffer;
+    BufferTestAccess::Init(buffer, memory, 1, kSlots, kBuckets, kLocks);
+    auto* region =
+        static_cast<std::byte*>(memory) + CtrlLayout::SessionOffset(kBuckets, kLocks, kSlots);
+    SessionGate::Create(region, 32, LeafPolicy::Scope, 1800, 2);
+    buffer.BindSession(region, /*skipBudget=*/8);
+
+    auto put = [&](uint32_t id, uint32_t depth) {
+        auto handle = buffer.Get(MakeBlockId(id), 0, false, kInvalid, depth);
+        EXPECT_TRUE(handle.Owner());
+        const auto slot = handle.SlotIndex();
+        handle.MarkReady();
+        return slot;
+    };
+    const auto headSlot = put(1, 0);
+    const auto tailSlot = put(2, 5);
+    buffer.NoteDepth(MakeBlockId(2), 5);
+    const auto session = buffer.OpenSession();
+    ASSERT_TRUE(session.HasValue());
+    const auto head = MakeBlockId(1);
+    const uint32_t headDepth = 0;
+    ASSERT_TRUE(buffer.ObserveSession(session.Value(), &head, &headDepth, 1).Success());
+    auto& meta = BufferTestAccess::Layout(buffer).SlotMetaArr();
+    meta[headSlot].accessed.store(0, std::memory_order_relaxed);
+    meta[tailSlot].accessed.store(0, std::memory_order_relaxed);
+
+    const auto reused = put(3, 1);
+    EXPECT_EQ(reused, tailSlot);
+    EXPECT_TRUE(buffer.Exist(MakeBlockId(1), 0));
+    EXPECT_FALSE(buffer.Exist(MakeBlockId(2), 0));
+    EXPECT_TRUE(buffer.Exist(MakeBlockId(3), 0));
+    ::operator delete(memory, std::align_val_t{64});
+}
+
 }  // namespace
 }  // namespace UC::Cache2

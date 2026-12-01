@@ -122,6 +122,24 @@ class UcmPipelineStore(UcmKVStoreBaseV1):
         flat = np.frombuffer(b"".join(block_ids), dtype=np.uint8)
         self.store_.Prefetch(flat)
 
+    def open_session(self) -> int:
+        return int(self.store_.OpenSession())
+
+    def observe_session(
+        self,
+        token: int,
+        block_ids: List[bytes],
+        positions: List[int] | None = None,
+    ) -> None:
+        if not block_ids:
+            return
+        ids = np.frombuffer(b"".join(block_ids), dtype=np.uint8)
+        depths = None if positions is None else np.asarray(positions, dtype=np.uint32)
+        self.store_.ObserveSession(int(token), ids, depths)
+
+    def complete_session(self, token: int) -> None:
+        self.store_.CompleteSession(int(token))
+
     def _tensor_normalize(self, tensors: List[List[torch.Tensor]]) -> np.ndarray:
         n_rows = len(tensors)
         n_cols = len(tensors[0])

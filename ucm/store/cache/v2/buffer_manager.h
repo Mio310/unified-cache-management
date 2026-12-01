@@ -49,6 +49,13 @@ public:
         return buffer_.Setup(config);
     }
     BufferT* GetTransBuffer() { return &buffer_; }
+    Expected<uint64_t> OpenSession() { return buffer_.OpenSession(); }
+    Status ObserveSession(uint64_t token, const Detail::BlockId* blocks, const uint32_t* depths,
+                          size_t num)
+    {
+        return buffer_.ObserveSession(token, blocks, depths, num);
+    }
+    Status CompleteSession(uint64_t token) { return buffer_.CompleteSession(token); }
     Expected<std::vector<uint8_t>> Lookup(const Detail::BlockId* blocks, size_t num)
     {
         std::vector<uint8_t> hits(num, false);

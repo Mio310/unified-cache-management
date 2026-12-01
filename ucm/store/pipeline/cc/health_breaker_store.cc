@@ -141,6 +141,23 @@ void HealthBreakerStore::Prefetch(const Detail::BlockId* blocks, size_t num)
     if (Enabled()) { store_->Prefetch(blocks, num); }
 }
 
+Expected<uint64_t> HealthBreakerStore::OpenSession()
+{
+    return store_ == nullptr ? Status::Unsupported() : store_->OpenSession();
+}
+
+Status HealthBreakerStore::ObserveSession(uint64_t token, const Detail::BlockId* blocks,
+                                          const uint32_t* depths, size_t num)
+{
+    return store_ == nullptr ? Status::Unsupported()
+                             : store_->ObserveSession(token, blocks, depths, num);
+}
+
+Status HealthBreakerStore::CompleteSession(uint64_t token)
+{
+    return store_ == nullptr ? Status::Unsupported() : store_->CompleteSession(token);
+}
+
 Status HealthBreakerStore::CheckHealth()
 {
     if (!healthCheck_) { return Status::InvalidParam("health breaker store is not set up"); }

@@ -130,6 +130,40 @@ public:
     virtual void Prefetch(const Detail::BlockId* blocks, size_t num) = 0;
 
     /**
+     * @brief Open one session epoch in the DRAM eviction policy.
+     *
+     * Default: the store has no session table. CacheStore shares the returned
+     * token across processes attached to the same cache domain.
+     */
+    virtual Expected<uint64_t> OpenSession() { return Status::Unsupported(); }
+
+    /**
+     * @brief Associate a session with blocks. The same pair is recorded once.
+     *
+     * @param depths Optional prefix depth per block. Null leaves depth unchanged.
+     */
+    virtual Status ObserveSession(uint64_t token, const Detail::BlockId* blocks,
+                                  const uint32_t* depths, size_t num)
+    {
+        (void)token;
+        (void)blocks;
+        (void)depths;
+        (void)num;
+        return Status::Unsupported();
+    }
+
+    /**
+     * @brief Drop one session epoch's block associations. Idempotent.
+     *
+     * Does not release DRAM. A later capacity miss reclaims unreferenced tails.
+     */
+    virtual Status CompleteSession(uint64_t token)
+    {
+        (void)token;
+        return Status::Unsupported();
+    }
+
+    /**
      * @brief Check whether this store's own read/write path is healthy.
      *
      * Overrides must use bounded I/O and clean up any temporary data they create.

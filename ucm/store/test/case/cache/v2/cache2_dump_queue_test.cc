@@ -130,6 +130,8 @@ public:
         bool allowReserved;
     };
 
+    void NoteDepth(const UC::Detail::BlockId&, uint32_t) {}
+
     Handle Get(const UC::Detail::BlockId& blockId, size_t offset, bool allowReserved = false,
                size_t = 0, uint32_t = 0)
     {

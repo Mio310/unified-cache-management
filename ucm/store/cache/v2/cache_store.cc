@@ -84,6 +84,13 @@ public:
     {
         bufferMgr_.Prefetch(blocks, num);
     }
+    Expected<uint64_t> OpenSession() override { return bufferMgr_.OpenSession(); }
+    Status ObserveSession(uint64_t token, const Detail::BlockId* blocks, const uint32_t* depths,
+                          size_t num) override
+    {
+        return bufferMgr_.ObserveSession(token, blocks, depths, num);
+    }
+    Status CompleteSession(uint64_t token) override { return bufferMgr_.CompleteSession(token); }
     Expected<Detail::TaskHandle> Load(Detail::TaskDesc task) override
     {
         if (!transEnable_) { return Status::Error("transfer is not enabled"); }

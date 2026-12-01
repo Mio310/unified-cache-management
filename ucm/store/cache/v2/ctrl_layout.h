@@ -281,6 +281,17 @@ public:
     size_t BucketCount() const { return bucketCount_; }
     size_t SlotCount() const { return slotCount_; }
 
+    static size_t SessionOffset(size_t bucketCount, size_t lockStripeCount, size_t slotCount)
+    {
+        return AlignUp(TotalSize(bucketCount, lockStripeCount, slotCount), 64);
+    }
+
+    void* SessionRegion() const
+    {
+        return static_cast<std::byte*>(base_) +
+               SessionOffset(bucketCount_, lockStripeCount_, slotCount_);
+    }
+
 private:
     std::atomic<size_t>* ClockHand(size_t rank) const
     {
