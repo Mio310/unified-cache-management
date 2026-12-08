@@ -104,6 +104,70 @@ segment C   layer0 indexer scale FP16     整个 segment 是一个浮点 region
 
 region 重叠时导出失败。没有单独的解码器，不能把同一段字节既当 BF16 又当 FP16。
 
+2.1 和 2.2 是 FAWA。Direct 与 HLA 仍是「`tensor_size_list` 的一项一个 segment」。下面按同样的方式列出每一列是什么 dtype、查不查 NaN、垫落在文件的哪里。dtype 以该列注册视图为准；GQA 的 K/V 常见是 BF16，indexer 常见是 INT8。
+
+### 2.3 Direct：不分层
+
+`use_layerwise` 为 false 时，一个文件是一个 shard。5 维且第 0 维为 2 的张量拆成 K、V 两列；其余每个张量一列。各层按布局顺序摊平，再把整份列表重复 `blocks_per_chunk` 次。第 k 次的源地址是 `base + k × block_stride`。空的 indexer 槽不进入列表。一列在拷贝时已经是密排页，segment 内没有 stride 空洞，整个 segment 就是一个 region。4KB 补齐只在文件尾。
+
+两层、每层 K/V、`blocks_per_chunk = 2` 时：
+
+```text
+segment 0   layer0 K   block 0   BF16    整个 segment 是一个浮点 region
+segment 1   layer0 V   block 0   BF16    整个 segment 是一个浮点 region
+segment 2   layer1 K   block 0   BF16    整个 segment 是一个浮点 region
+segment 3   layer1 V   block 0   BF16    整个 segment 是一个浮点 region
+segment 4   layer0 K   block 1   BF16    源地址 = segment 0 的地址 + block_stride
+segment 5   layer0 V   block 1   BF16
+segment 6   layer1 K   block 1   BF16
+segment 7   layer1 V   block 1   BF16
+文件尾      对齐到 4096                              padding，不在任何 segment 里
+```
+
+还有 indexer 或 scale 时，按布局顺序插在该层 K/V 之后。整数段只计字节，不查 NaN，和 2.1 的 INT8 key 一样。
+
+### 2.4 Direct：分层
+
+传给 Store 的 `tensor_size_list` 只是第 0 层的列宽。文件里每一层一个 shard：先把这份列宽重复 `blocks_per_chunk` 次，再补到 4096。补齐的那段是文件中部的 padding segment，`regions` 为空；下一层的 `file_offset_bytes` 等于下一个 shard 的起点。各层列宽必须相同，源地址换成该层自己的指针。
+
+共享 indexer 的空槽留在每一层的列里，长度与真实槽相同。指针不是 0 时，按该视图的 dtype 成一个 region；指针为 0 时，整段是 padding，不产生 region。
+
+两层、列是 K、V、indexer，`blocks_per_chunk = 2` 时，layer 0 的 shard 是：
+
+```text
+segment 0   K         block 0   BF16     整个 segment 是一个浮点 region
+segment 1   V         block 0   BF16     整个 segment 是一个浮点 region
+segment 2   indexer   block 0   INT8     有指针：整数 region；指针为 0：整段 padding
+segment 3   K         block 1   BF16     源地址 = block 0 的地址 + block_stride
+segment 4   V         block 1   BF16
+segment 5   indexer   block 1   INT8     同上
+segment 6   pad       补到 4096          padding segment，regions 为空
+```
+
+layer 1 的 shard 从下一个 4096 边界开始，列的顺序和长度与 layer 0 相同。文件尾不再另有一块垫；`record_size_bytes` 等于层数乘对齐后的 shard 大小。`YuanRong|Posix` 不包含这层 4096 垫，记录长度是各段张量字节之和乘 shard 数。
+
+### 2.5 HLA
+
+一列是一种 page，长度是该页的 `block_stride`。不分层时一个 block 是 `num_slots` 个 pair，文件里再重复 `blocks_per_chunk` 次。一个 pair 是同一编号上的每种页各一列。页内若还有多种组件，按 2.2 切 region；两种数值视图重叠则导出失败。
+
+Qwen、Kimi 只有一种页，一个 pair 就是一层的一页。两层、`blocks_per_chunk = 1` 时：
+
+```text
+segment 0   pair 0 / 该层   full page    整个 segment 是一个 region，dtype 为该层视图
+segment 1   pair 1 / 该层   full page    整个 segment 是一个 region，dtype 为该层视图
+文件尾      不另做 4096 对齐
+```
+
+GLM 一个 pair 是 main 和 small 两页。两层时：
+
+```text
+segment 0   pair 0 main    main_page     该组拥有：一个 region；不拥有：整段 padding
+segment 1   pair 0 small   small_page    全注意力拥有；mamba 不写，整段 padding
+segment 2   pair 1 main    main_page
+segment 3   pair 1 small   small_page    同上
+```
+
+
 ---
 
 ## 3. 怎样算坏块
