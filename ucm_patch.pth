@@ -1,0 +1,1 @@
+import ucm.integration.vllm.patch.boot_patch as _ucm_boot; _ucm_boot.install_hook()

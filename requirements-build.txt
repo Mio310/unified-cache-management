@@ -1,0 +1,4 @@
+setuptools>=64
+wheel
+cmake>=3.24,<5
+ninja>=1.11

@@ -1,0 +1,7 @@
+add_subdirectory(detail)
+add_library(storeintf INTERFACE)
+target_include_directories(storeintf INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(storeintf INTERFACE storedetail infra_status)
+foreach(module cache posix pipeline)
+    add_subdirectory(${module})
+endforeach()

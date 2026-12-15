@@ -1,0 +1,10 @@
+include CMakeLists.txt README.md LICENSE version.ini ucm_patch.pth
+include requirements*.txt SOURCE.json VALIDATION.md
+recursive-include cmake *.cmake
+recursive-include ucm *.py *.h *.cc *.cpp *.cu *.cuh *.patch *.md CMakeLists.txt
+recursive-include test *.py *.cc CMakeLists.txt
+recursive-include examples *.py *.json
+recursive-include third_party *.tar.gz *.json *.md
+prune build
+prune dist
+global-exclude __pycache__ *.pyc *.so

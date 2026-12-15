@@ -1,0 +1,6 @@
+vllm==0.28.0
+torch==2.13.0
+wrapt==1.17.2
+numpy>=1.26
+prometheus-client>=0.20
+PyYAML>=6

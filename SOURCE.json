@@ -1,0 +1,9 @@
+{
+  "upstream": "https://github.com/ModelEngine-Group/unified-cache-management",
+  "upstream_commit": "8e03c9d85fba6e803fae3824b89444c703066113",
+  "integration_repository": "https://github.com/626sjl/kv-evict",
+  "integration_commit": "1511d62aeb1266d353942d1df9ea66a7166f4dc5",
+  "spli_commit": "1fb5eaceab501ce9030e015f2f778a3026b33608",
+  "scope": "CUDA Cache/Posix, SPLI, Direct/LayerWise; standalone build and installation",
+  "source_mapping": "ucm/ucm/ in integration repository -> ucm/ in this distribution"
+}

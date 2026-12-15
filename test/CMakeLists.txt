@@ -1,0 +1,7 @@
+foreach(name request_lifecycle layerwise merge_regression)
+    add_executable(spli_${name}_test native_${name}_test.cc)
+    target_link_libraries(spli_${name}_test PRIVATE spli_core)
+    target_compile_options(spli_${name}_test PRIVATE -UNDEBUG)
+    add_test(NAME spli_${name} COMMAND spli_${name}_test)
+    set_tests_properties(spli_${name} PROPERTIES TIMEOUT 60)
+endforeach()
