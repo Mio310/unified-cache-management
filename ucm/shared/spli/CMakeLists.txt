@@ -1,0 +1,15 @@
+find_package(Threads REQUIRED)
+add_library(spli_core STATIC state.cc runtime.cc statistics.cc ghost.cc scoring.cc eviction.cc)
+target_link_libraries(spli_core PUBLIC Threads::Threads)
+target_include_directories(spli_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_features(spli_core PUBLIC cxx_std_17)
+
+if(BUILD_UNIT_TESTS)
+    include(GoogleTest)
+    add_executable(spli_state.test test/state_test.cc test/runtime_test.cc test/statistics_test.cc
+                                  test/policy_test.cc test/ghost_test.cc test/stage2_test.cc)
+    target_link_libraries(spli_state.test PRIVATE spli_core gtest_main)
+    gtest_discover_tests(spli_state.test)
+    pybind11_add_module(_spli_contract test/bindings.cc)
+    target_link_libraries(_spli_contract PRIVATE spli_core)
+endif()
