@@ -1,0 +1,9 @@
+include CMakeLists.txt
+graft ucm
+graft examples
+graft benchmarks
+
+include version.ini ucm_patch.pth LICENSE README.md README.spli.md
+include requirements-spli.txt
+graft third_party
+graft test/spli

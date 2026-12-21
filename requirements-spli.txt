@@ -1,0 +1,4 @@
+numpy>=1.26
+prometheus-client>=0.20
+PyYAML>=6
+wrapt==1.17.2

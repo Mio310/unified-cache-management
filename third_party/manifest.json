@@ -1,0 +1,26 @@
+[
+  {
+    "name": "fmt",
+    "version": "11.2.0",
+    "archive": "fmt-11.2.0.tar.gz",
+    "sha256": "23c3b8564924329a42cac2ff4e85f27a97cad1320807ecd87a0652fc0556458f"
+  },
+  {
+    "name": "spdlog",
+    "version": "v1.15.3",
+    "archive": "spdlog-v1.15.3.tar.gz",
+    "sha256": "b9a7112b69cb36188e409c995a748bb02b30842c5434a4e9acdd86967397c95c"
+  },
+  {
+    "name": "pybind11",
+    "version": "v3.0.1",
+    "archive": "pybind11-v3.0.1.tar.gz",
+    "sha256": "e7ea8777debc8eadd8f7852b7fe295a9fbb427426bcc298be64352aa66ed966e"
+  },
+  {
+    "name": "zlib",
+    "version": "v1.3.1",
+    "archive": "zlib-v1.3.1.tar.gz",
+    "sha256": "6561485fce44f9450bdc091c221a8bcb15120c51c7820bc78846c927b9586307"
+  }
+]
