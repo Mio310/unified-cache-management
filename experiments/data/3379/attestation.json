@@ -1,0 +1,540 @@
+{
+  "verified": true,
+  "requests": 3379,
+  "sessions": 100,
+  "input_tokens": 294912444,
+  "close_events": 100,
+  "order_sha256": "9cf0b970efa0bc4bb1c755f0ab0cf6d8dfea67eb216c894603064f280eb99392",
+  "index_sha256": "4a0f9e75cb47e768c236bbc4e8ae018fc8fa8513d5319bcf53eddaa30084735e",
+  "tokenizer_sha256": {
+    "tokenizer.json": "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d",
+    "tokenizer_config.json": "651fc8c711cbbabd684ed62863e6bd0b522bcbb2b78078091065fa55d85e9819",
+    "chat_template.jinja": "03b1bbff20331e54647c68167e8ac7f0b5b7ceb40ead372f44826624a9ad79cd"
+  },
+  "token_dtype": "little-endian uint32",
+  "files": {
+    "chatcmpl-64fff9fa637c8f0803edc89976795f88": {
+      "path": "5542dafe1863d54f1dccb1d1300b45e7674be5bdaee18679e04afd815132be69.u32",
+      "sha256": "adcad3140ea241e6844c21fbb6ddf23c74acb128b6c71fbe8399ca46190637b9",
+      "tokens": 107697
+    },
+    "chatcmpl-60769659499ed5e1f04a7f241cb3f454": {
+      "path": "04a729518d060725b552ad61e33bfb6e40eea137f06f726e22ea9d3b1b4ff198.u32",
+      "sha256": "7e3ce71056299baddf6546f5d27336741a680f88838c2b93f4e36ea21f18d4d8",
+      "tokens": 117492
+    },
+    "chatcmpl-3db59ad16b1c94284ff824028e7b43d9": {
+      "path": "598951e2a20c4eb8b7faa6eba0e7b1ea50fc70719191e9a8dadbb83932d12685.u32",
+      "sha256": "a63c3721aa9bbf9fe643550fcce9490abebfec2e46e6b0a4cb85cbcf84050c64",
+      "tokens": 102071
+    },
+    "chatcmpl-72f50adb5020c05dbb7f40fbecca84a0": {
+      "path": "6626e020f012b1ccc28871065d7a0952a00c637666a9a62f14d4c14771c23948.u32",
+      "sha256": "c9aac1ee6ea8d0a49566a85a697b7a216e72f66b21f3bb941fe147b6b51b7104",
+      "tokens": 102947
+    },
+    "chatcmpl-5dc8915648372b5baefe31e36285dcc3": {
+      "path": "562d67502cc801ab1c724694a2cba5c126bb8147853c49e93568a2ec59544426.u32",
+      "sha256": "a5789277414dc1918d59d5140f0b1fcdd88c91dc149949181db9a8828891bcbf",
+      "tokens": 115231
+    },
+    "chatcmpl-410eb992c666c75e789b253b873ae089": {
+      "path": "770201fc91d9176b1eb951ea92f8acfdd47d7178d6f7364726546fed1c01e8a7.u32",
+      "sha256": "0f57a16825fb23267c58cd960250ae28c8afd6ea6b657f35852015dad36bd87c",
+      "tokens": 117365
+    },
+    "chatcmpl-b72576eb1c7bf8d0aac39e351463149e": {
+      "path": "b4d62b01a9e44f9483cfdb69b652d367a0ffaa6811c4dd8c77bbbef59465a62c.u32",
+      "sha256": "bc6036f68fc2a44c363e19642b4fc830071d10a90fd382697e3b450140c12e51",
+      "tokens": 110977
+    },
+    "chatcmpl-5413cabba72f25ee32032251f7f80b5e": {
+      "path": "f1886a38387142db2960f54d8392a2c9934d038431924b3a50e47991c844441e.u32",
+      "sha256": "a297478fc2b275b325aef6d6f6e0bad724c18df6905576478d8bff06593c663a",
+      "tokens": 108620
+    },
+    "chatcmpl-91b5debc4b1f34b74ebf0fb6a4da7669": {
+      "path": "ee89a0dec8660bb97a36ff9730e72c56797142f06ec32bacebcb3bb5af536e1d.u32",
+      "sha256": "281530e3e1446d8e5cf7b216a1c4cad724b24440a068ef0d09f7d975e0bced35",
+      "tokens": 120233
+    },
+    "chatcmpl-55c8428fd510e3197faefebe3d218af4": {
+      "path": "dfbf2569fed88d327a30b91fb5163fc6cee5ba3475eab79a76aa6ee42fbdb1eb.u32",
+      "sha256": "d1aa95f2a9ee9d17c15f02c76479ae92371528bc6ded04f420c6aa9020235426",
+      "tokens": 100429
+    },
+    "chatcmpl-d82b7d82f3ff822da952eaf652b59856": {
+      "path": "50f19862e221fc9ac6d4db5c75ff5c3a92e1808a770db7c794fb1913d267dd53.u32",
+      "sha256": "4572cdf75f5001265774e1831115aaf3be58a010766cfa37ef9c1696031792ac",
+      "tokens": 101156
+    },
+    "chatcmpl-8e197644b6c61c4553effc64fdb5db3e": {
+      "path": "cdd7bb435d72b369aba8259d86e4b2fe8fa35186af3d0b100a35d4a2aa92f86b.u32",
+      "sha256": "96f9ba0bb6e6a5ac96116e5925b0172a1281a49fc3200a4d0c264ef208c1cef5",
+      "tokens": 104883
+    },
+    "chatcmpl-21fd741b732af0e08300915f82105436": {
+      "path": "a007c8d9f895ebc6c487289ca9ed0a8a2c067581f61922a9835b20088eacdcb8.u32",
+      "sha256": "f3187d91aeda5bee22083b6db907835f6969191798636c15bdd884a27a5f3ea2",
+      "tokens": 111925
+    },
+    "chatcmpl-8303c113416fcb7b05bb13bf92a9a8bb": {
+      "path": "a7b6c3f5f043c99702ce2aef24fd49ee6669ea2d7f61a158e19ca06717cb5bb2.u32",
+      "sha256": "835df40d03d2798da8be655caf0112b602441dd98334bbc03fb5906773e747e9",
+      "tokens": 120078
+    },
+    "chatcmpl-5693fef6ac2b2f6c76402df77c2fa584": {
+      "path": "9287a6fd59d6ea2375db694f4c2b67cc42202faedd378d9c7127c38694e181ee.u32",
+      "sha256": "4c9662e05bcab4c8c173f66739f3472668f34accd3cbd822a898e2cf67359d4d",
+      "tokens": 119709
+    },
+    "chatcmpl-756195ec2ea3fbdff3cba250c6bd8f21": {
+      "path": "65c6ddc9522227910541ea0f35ae4c73cc4222b563b8d1113c4392d09e0ff00f.u32",
+      "sha256": "a8b77f0528c0672714296dbb0cd564117b7bd5661ca2af0baa9426a3c8b48d51",
+      "tokens": 113328
+    },
+    "chatcmpl-fe813ff6116936ad5bd67df579669272": {
+      "path": "6c8ff2f5fb4f70e8a2a248e1a084152ab72a0726a5d0793527a2806416e1c048.u32",
+      "sha256": "19c28a45b196eafa91e85951da36c310da8eb66aba5f45759524f1bb92b63e87",
+      "tokens": 109360
+    },
+    "chatcmpl-a625f5de265c2d5bb58b3f6f216b81af": {
+      "path": "62440f38e5c86caf51f1c4770c3a2e63a501edc629d1078dd247a184e486f11e.u32",
+      "sha256": "187d6930b74146b46ef2ffe142c35d60b5c74d8efc31c46d0955aeee168b55ea",
+      "tokens": 111750
+    },
+    "chatcmpl-3855c90b77145b62fc7a13fa9aafe813": {
+      "path": "5d8eaed616bb7ef5ac90c0832a44f459c22f2269e8ccff81b63d1bb4a4915f97.u32",
+      "sha256": "45d719fc096702727411beee3afa1a0c13dea5ebc81cdfbfb37ffa6267b8e71a",
+      "tokens": 100438
+    },
+    "chatcmpl-94074b92fd0f9b979a8fee9c262b55fd": {
+      "path": "d48affd3d580b0d13edf0405050919cbbdee80e0a7b7c3452d7158face553f05.u32",
+      "sha256": "0c4b3e1a54cc0eaa7e16520404fb24bc74571cc67ed9290f3217c436404c65f4",
+      "tokens": 116306
+    },
+    "chatcmpl-5618cb5893c44976c24ab5678056bd42": {
+      "path": "7d6453feb82ad357ac15f5b7ee586cfc7b4a7c6dc0e21dd8fdb7061b453deee4.u32",
+      "sha256": "e01bbcaca794fbbfbf3c8e9af1e08440dfb4073e30c5dce9af28613f4645102d",
+      "tokens": 109956
+    },
+    "chatcmpl-dc0d318f828e6f2f85d11923078da888": {
+      "path": "ac3eefaa84e7917f8ae571b1018f17062dc477f55943c09ba3388f06e9d18a96.u32",
+      "sha256": "af4aac822bf8ceb0ebada6284d11faeb35967e67e672b83512cbf67076a3daad",
+      "tokens": 103916
+    },
+    "chatcmpl-9a79df50e250486c703cac06090bff33": {
+      "path": "a4453fd931d3472f0a8bd6c4ed97f64410603e000307b531f16f9494deb78c15.u32",
+      "sha256": "8711dbd11bece385b02dbd18c55f4dea8d9532f09976d1d4ac84ab389a97adec",
+      "tokens": 107724
+    },
+    "chatcmpl-8794bc090e429b80980daaf6460cca44": {
+      "path": "63f4531531196beaa457b24dfea8a70ac64b8ade4173216a5b2e2b229ddcf5a8.u32",
+      "sha256": "5f66dba4708cdf9a583b93312a5467ef452f95bfcfb1c7a319c119a28e9018af",
+      "tokens": 107154
+    },
+    "chatcmpl-57e48388efd872df45dc1920e341949f": {
+      "path": "daf350d83a228f9546fe693a749e3ad7a6a6b7a01ead127e98bb3fa472bf1cbc.u32",
+      "sha256": "da93a0165ba4f0c1ed56238c6756b31a1c055159cca65d865775bf17311d2e29",
+      "tokens": 107474
+    },
+    "chatcmpl-f1baec1cbd83063a37d4f7da989e866c": {
+      "path": "e4bfca4cf27215644a226622dc7c023e97bef12d9db1b7a574aa1a48139234f1.u32",
+      "sha256": "ad12ebcc7fa5f5435462ac10fbf4844cad07458e2f513c8cc0fc3a5104966dcb",
+      "tokens": 121939
+    },
+    "chatcmpl-4a64c18857d566f1edc53ded68c9ab49": {
+      "path": "6c9af84a1a821bf7752eb6640469e7e90671a6620a8a7192f41ef489df7e3d34.u32",
+      "sha256": "45b305287517fc4e29a720954530ab326c60b3f99cf90eef8e37558836de9469",
+      "tokens": 102683
+    },
+    "chatcmpl-7bf43abb17be6372b1ebdcd901f1f050": {
+      "path": "341bcfe32937c073c90636a34c898bc2884556ec428237287869680843be1dee.u32",
+      "sha256": "cf6fdd5fc00f6e68973d4073069b343e70ee3d769ef171251761848d757e9937",
+      "tokens": 111823
+    },
+    "chatcmpl-480d10d5367701162acc7301198cd2a9": {
+      "path": "fdcfbee66dd36ac0ec42a3b210da7306d2ff708df2268d2ffcbec7ecfed12173.u32",
+      "sha256": "3079b1b5c0dcb38a5961b3373baa28a641b8ea444deb74de3c2a2c1a2ce83ff5",
+      "tokens": 108310
+    },
+    "chatcmpl-dbdd1feb98dddf2e2532d4cd8a295777": {
+      "path": "bb178bb846f6c20d27030147a42f7f57f373b68e74c768172e9c19b15bafc2a3.u32",
+      "sha256": "4e1d0d17f140be899dac9b98563a26152521b03e813942dacecbd78533a9b369",
+      "tokens": 115652
+    },
+    "chatcmpl-aaad258e59bda017772b6b6789d52af3": {
+      "path": "fed368e85735896cbac2c957a5e1180c226c8bad72b6296b44df3352c3000d63.u32",
+      "sha256": "fcba1cdf983d444b5c26699d635d76437e975c0e3ae1fc6a479daf1c232a3e16",
+      "tokens": 119594
+    },
+    "chatcmpl-749e6543debea505a013c98759323478": {
+      "path": "0da73e5e74faaee9fb0f0a9c2289624a1bc930e080673e605f6b218eff9ba75f.u32",
+      "sha256": "67d02463df766f0294f3f3bd9c36bb0d11d01122ab9aacd95282a60ae6c0073a",
+      "tokens": 121440
+    },
+    "chatcmpl-ffc5fd529294519d5d39ebb37e1c512e": {
+      "path": "981e0d80deea9f75016eefde6a63d9f4e50c2e1bd1eed62170d69b89f8c75b63.u32",
+      "sha256": "2840d8cb84aca9b91a1a0edf45777fa7ccb64e4607bbaab79f0f3e230b8eae46",
+      "tokens": 117024
+    },
+    "chatcmpl-bbfb811d2a2d8e1c85f5c427982d7244": {
+      "path": "2f34c0c37670164e308517508ec655b186211aa37249d950d68d9b5c36b47dce.u32",
+      "sha256": "45731a53f5b2b60b97b1a08cf60485704bdd9a9c840a9ce855aba1992ea8cdd9",
+      "tokens": 103366
+    },
+    "chatcmpl-a0405bf952db8f2fb3c4a4785e0065f4": {
+      "path": "559bf1683023ad49c2da007f0b8263dbe7a83d87ba51a49c6c554201b4e167e6.u32",
+      "sha256": "e6d486c655b92a2b467b0a45adc917a46143e0e38d9da228afde02637c1f963f",
+      "tokens": 107464
+    },
+    "chatcmpl-874a27e90806e277a44d0a0d0da87882": {
+      "path": "b1ac38410086caf115c23a03be1533b39f5c1d5440b38e8c6e9b282a2e37521b.u32",
+      "sha256": "b6b8f1f83d73d90669e83bd1af336b4796b60dcec6a7bfa5f67ef4440df663df",
+      "tokens": 100453
+    },
+    "chatcmpl-57b7b973f32408264bab0d9828197be7": {
+      "path": "b0fe3e86f5e1b5920e64349d696908c38efda0fddc351d9ebcb9ad80791ac9f9.u32",
+      "sha256": "0e642b0eb4c088ab08add19385f5e6629e4cbd5df28371baa536205da88acb43",
+      "tokens": 107261
+    },
+    "chatcmpl-c9dcbdb8f9c5512cd45cc258202de00a": {
+      "path": "30939848721f31d64c63718aaa1f691baa53236edf1a1244d1d2c0936ce0dd09.u32",
+      "sha256": "6e65498290dbf5daffdc9ca568c6c3028c410c0b9d82d1e48c41954be0b219d3",
+      "tokens": 112223
+    },
+    "chatcmpl-ade218fe32485a16f429eca82cdbc32d": {
+      "path": "ed9f278904cdee40599d0e7e9251aa2c18f76f4c48e852adad3bd07dd109cd4c.u32",
+      "sha256": "7084f0962e8675b5eb6c8e27ecdacf261426161f65dd866cc3bd4927b69b4a28",
+      "tokens": 117044
+    },
+    "chatcmpl-45b538b4a906f4bd46a244e8f2d253ff": {
+      "path": "7c0d70ff4ad7fbd058697a4435939be4096e6f891975aab2576d6c4f0d34bc56.u32",
+      "sha256": "9cdf582d4942a474bf8f4ae9ce27fd13d4e4eff3b8862297ff2cdd6a275f55c5",
+      "tokens": 116783
+    },
+    "chatcmpl-e783a948e04587bbcc5ac861462453d3": {
+      "path": "dbdef27583c9d690bc0d7d2a50be9b07e4ac14bc49dba9c144178065368b84ba.u32",
+      "sha256": "363eda78d9ce0438c848cce6ad6a7e978f585a05aa0cecc0c766865aac090ede",
+      "tokens": 105107
+    },
+    "chatcmpl-5000685606aed387ad4b07e5cd027631": {
+      "path": "b2fdb325c884083182989ab466ff4758238ada4ef8f940ebc56802d5b41642d9.u32",
+      "sha256": "b6e6b3593a6a4ee4711b9dd4ac5530d5e0e2fd49c46d8cf729ea9e438aa7c377",
+      "tokens": 106429
+    },
+    "chatcmpl-564f12d3ce97793804f2203503d6c319": {
+      "path": "62256657206a3e9958732f2bb5c75c00f0659506d651309229be707fd299eeb9.u32",
+      "sha256": "96ce48ebe42eb5e6904f918524768c4d2c7345551ab845aa95c95224729722f9",
+      "tokens": 105833
+    },
+    "chatcmpl-48d93e2353a4b12b7b1f06d427fe3e77": {
+      "path": "5438c157ce29a70f94c95b4b3e11433e5c3081bfd82e1d22aad3f2e2818a1c9f.u32",
+      "sha256": "c05abc6a3366ab1b7809bd1686049bf12485de6e76032960dcd0bf60587f9aa7",
+      "tokens": 106926
+    },
+    "chatcmpl-1d18c79c71060a731d3e4b3f117cd8af": {
+      "path": "ff0f66b04bf562a3c3560559574d5bf5d8ecef149c151ecadeee0c9d838f49ef.u32",
+      "sha256": "0eea013289f69557cc2a1bfd2982299c9cdc126f6f54fe47bd533fbbfc47f1e3",
+      "tokens": 102500
+    },
+    "chatcmpl-807e8cbaa7d81331db70f02c81a06d8a": {
+      "path": "95dfa24e1245db984e9c308a9a2b3b8e8e038d13bf2aa35d5a0ad2200f53ad71.u32",
+      "sha256": "f24d63ef87b7ad25be3ff6f7785ec8e2a3bec646c0581899d4acf1e629eb82c0",
+      "tokens": 102979
+    },
+    "chatcmpl-0e61dc5e5175c5a31292944854ad5dc0": {
+      "path": "8589c2760e8131c85c4785780900c78e922bbaffdb2b38a2208398c7ddb73052.u32",
+      "sha256": "f4ab4c5d5760b7c698da0a4541520960e41dfd2530e2f2807beac339a2698e48",
+      "tokens": 115959
+    },
+    "chatcmpl-4951b153fbcdbdb04a728604199b7bb5": {
+      "path": "301ac0936be39b7b5252c6f7c05aa2232410e16961328a0d37eb0474a9e3fbd1.u32",
+      "sha256": "2c62694fc5537af3652bbb75eb850fa199b4b3eca9897a5fad2ddc61a718c3e7",
+      "tokens": 100949
+    },
+    "chatcmpl-2c9eba6a72b0bc87390597b21682ee19": {
+      "path": "8205c6aa8ea2996df35b43ca193105158f80ccb9b3af1642246d35a912b25cd4.u32",
+      "sha256": "9634c93aed2f2225e12b309565559d190e251a6833bf101a56681a873c3bb997",
+      "tokens": 121300
+    },
+    "chatcmpl-94ca7834624d92c1d46510f3e24eaa90": {
+      "path": "11e137be32f24456dc042535e9a713de7cae7b9e057de08382f065c448cf76b0.u32",
+      "sha256": "154a43baa1db33d202ac6087474559d858dd3a09b5e16192abd2ab1e2e720af5",
+      "tokens": 119226
+    },
+    "chatcmpl-6329abe1c4e243ddea2de7cf82a0aed9": {
+      "path": "26d75ed98fd8d1be959b1f8d2e61860591dfd1bc1b7a5849d9624eb7cd09dcd2.u32",
+      "sha256": "b677a584f26ed07f7e8d06437386f6628f0f50ebd6477564790eb7c138ec5836",
+      "tokens": 105754
+    },
+    "chatcmpl-304218e9a0bd69c552ebe585cd38a8af": {
+      "path": "613d437922e9d6ffc4ae6f196ea0308de6e8d94c664fcfebc9b3420e437f1096.u32",
+      "sha256": "8104ac9efc2bf41f92654bd0219832c0512f5ec803d9db81a942d4931b7ea26f",
+      "tokens": 115003
+    },
+    "chatcmpl-6023c26cb25a40ee95ed34dc0035c74b": {
+      "path": "2b5b223f6b33f3aee0cf366341ea2ecc556362c8b3b9e79d6db5ddbc4b1fe4a7.u32",
+      "sha256": "a12b0d7cdb8f8e8b90ce18794cfeef0d2c2e97119c00f57c74beefb65356d381",
+      "tokens": 110281
+    },
+    "chatcmpl-39229df99456f05b6483d2ed0bd229b7": {
+      "path": "bc5f61ebcc806dcf52e02abdfc38903a481d51405a753380aacefb80e8071c39.u32",
+      "sha256": "b4f454173dd1e38b61f15fe5a561721a9fdab04257f50df06d1b53eb72135d8e",
+      "tokens": 115932
+    },
+    "chatcmpl-6d1e08d7721eb644858d216a126be4da": {
+      "path": "aac40cbe81b7e16785d7956554d621ddd728c8a9d10542b3c0ec1dcf61cb606c.u32",
+      "sha256": "4033a1c371000adbd55fa6a74dc050ade6ba758073644a32280399810359a23f",
+      "tokens": 115717
+    },
+    "chatcmpl-90832ea5bd6d68b3ecc5f1c4c574025d": {
+      "path": "7a996092b75b7fc23d77c6b58bffc04587109c6541b1adb6aa008efcfd303bcc.u32",
+      "sha256": "2bf635270f2c086dbd7d18c5237a5481b51e860af6fa22afa22e1c020638c130",
+      "tokens": 100713
+    },
+    "chatcmpl-5b27bee8b7364a61f64db97e2787ccdf": {
+      "path": "dc4fb2d92b071c10ca4db364136f057f6741ecc9db40266a81831015347cf31c.u32",
+      "sha256": "99686f7725d2c117d33f95ae7c5c15e13265cb1175192490b273950c7d615240",
+      "tokens": 100375
+    },
+    "chatcmpl-cb71bb364687707ab3e211d0d2bfcd7a": {
+      "path": "2ed29bbe00414fc3dd55033e5b968b7672d098de07efd6c60336429340a00a3e.u32",
+      "sha256": "0eb6d3899bfb0e575e66403e79b0b242a8fa9bdf5a4e52562bcc14d738b4d1e7",
+      "tokens": 111575
+    },
+    "chatcmpl-a4e3a006cc634cff31084cc5cd0ddfd9": {
+      "path": "de54297f9271d8c995656945b3592fd822b6f16144baad933889579040eaf549.u32",
+      "sha256": "e3fe9a915c4c10e750a5c87f3958fbf948da0411bad0d5847605357ea44f850e",
+      "tokens": 105433
+    },
+    "chatcmpl-a9c6827f65c2282221f72e150125578d": {
+      "path": "a7b9d66261380439ceb83056e1129a9649895d53fb41ef3fb5d65e63a0222e06.u32",
+      "sha256": "729b834ce95783beae19e313a645496973e2cffe3aeec9d951176fceb40f7670",
+      "tokens": 108001
+    },
+    "chatcmpl-611b884975ca607444cce2bc1aedb310": {
+      "path": "c2bd60ffd95822b713f68cd7e39bd024b63b371ff37e6855a0cb3ccee37f4991.u32",
+      "sha256": "d9415c78ff54f95a2283b06533b2e037922ae4248554b9144a5968e980a6de41",
+      "tokens": 103814
+    },
+    "chatcmpl-dea8fab7a6d5eeca0bab32a21af85352": {
+      "path": "137baa0d2085827beb052cd33cc27157e2dc7c4819ce8f2bc27a14b7db650749.u32",
+      "sha256": "81381c9179ad6fc0d3419636e3314bf596dc05322799f5251e6c03b60dcc7bd8",
+      "tokens": 104514
+    },
+    "chatcmpl-9b2bc6d52599398b6555ff76fb8299ea": {
+      "path": "5cb31a6cd2554ba4cae3c5a47cd50f4362ae361c75e03da4242dfdc08150163b.u32",
+      "sha256": "77b18e0e321bff3b01911b8833c8e01af2ba34f7647b3d608ff42626afe49a87",
+      "tokens": 100820
+    },
+    "chatcmpl-b75ce6635af61e89d9cd0cbbc6269b72": {
+      "path": "ddeb9a270795bc492ded2bc146ddb91d51145ed04ba70e389d3c6256fb65774e.u32",
+      "sha256": "31bb1f24a7acc2beeb47daff1706b440b53f7c3ff494f09208f3de3a471349ea",
+      "tokens": 111079
+    },
+    "chatcmpl-da292c28b7e33c434a7e5e009db4f1f8": {
+      "path": "059d46dbd9c6bf324329f5d52f58bc06e844f69aa792899394fc0f34099447e4.u32",
+      "sha256": "05bb2575b6032d6f10d8480d8de40ea3c6eb95c0d11415cb11a48fab1cc1c0ed",
+      "tokens": 111534
+    },
+    "chatcmpl-46a079878ed2153356476f5750906b31": {
+      "path": "17f7a321fc9b3be6338c3a4239de1433ce86061a3b96c8f209bf2871756ace98.u32",
+      "sha256": "2e1abf9ffb04dab311e3a5e90446d28a6cf99dd95e8ff2350251638b8d4d39a1",
+      "tokens": 112044
+    },
+    "chatcmpl-6a5829159461105388b39e1f30993099": {
+      "path": "13dfc9c3cc6f514e7076bc8a9da52cecea26101a75e7827e2da1def5613be82c.u32",
+      "sha256": "06795ef1d3df7ecf12f3e205931b94f1938999ec93354765a9dc490ad4102bae",
+      "tokens": 103852
+    },
+    "chatcmpl-6246fce33233e21b3c5ec802f05d90d1": {
+      "path": "6802ce41485d6fed2d3ccc9527255ca556d771e0a94983234ff421f47c1411f6.u32",
+      "sha256": "ea2d4724f2def7491030b21bfdd2b2000eef62a1144ef97d241df972e87e0db4",
+      "tokens": 104068
+    },
+    "chatcmpl-1c5386145ec854c67dcbe9c6c76c395d": {
+      "path": "e804a577d93a5b596a173b5b659f32dffa27034adaeb6f58e15ee5656b24f289.u32",
+      "sha256": "ff849bbf55f1d34d18eda21793e934ef3a49082a996278f6be504966388d5f89",
+      "tokens": 116152
+    },
+    "chatcmpl-4287537a253437f382fb78fde0f2c727": {
+      "path": "1df44802cb17f3fbaa3655df09e7786df2c09d3f91bfc3692101892e6a0ef430.u32",
+      "sha256": "2576a6c69f88be7af5f3dc676428b9142359f869e441b4d38d821da1d79213d0",
+      "tokens": 117639
+    },
+    "chatcmpl-b6060435eb823a2a70f29b001c3d57a7": {
+      "path": "001442c29b4dc44749a6fd066dfb5eab95962b43427795f6a6ddf0711c2b0b6f.u32",
+      "sha256": "7d7292bfddf3861e69620532f2262f3bd11e2f91ef8367cd36703472291c2c70",
+      "tokens": 109086
+    },
+    "chatcmpl-fbdd853590776dcacb497f9582873641": {
+      "path": "c4c1a05ed21547279082734f5e6b387184caf1ba3103ac2833da3dcf85fa7b61.u32",
+      "sha256": "fb12542503864a7abf11e5b9853ce504a832f9fb4c13837dd98a93efa121e389",
+      "tokens": 120409
+    },
+    "chatcmpl-d0e55cb74d7141663789659548602bd7": {
+      "path": "0e11f9959f4c1a28f235990d171259cd9e40622eec3c4b5698c510902a96029f.u32",
+      "sha256": "7803dd2a1474050f49d0e68bed47c7e8b0d639d8a78130d4c78f86aac891c36f",
+      "tokens": 101748
+    },
+    "chatcmpl-312e78f10e2333a0f641a795575a25f2": {
+      "path": "26a8241962ed375ba09c36d494db5fa38be12cc95faf2ba70e609841bae1fd8c.u32",
+      "sha256": "4d3a336b3120140c533dac0520ef252ab6d0c0c859bc18fa7a79082cfbc204c8",
+      "tokens": 117179
+    },
+    "chatcmpl-43e59486852b4792c5a5e5bc89bd042c": {
+      "path": "f1d2a9f62399932d6240a077daa53d73090653435a267c6e9a4807fb1397e8f6.u32",
+      "sha256": "2c3ed72c4d8b0a57d7780c8a073dbfc289930b2728d8a32b973b50ce04499b06",
+      "tokens": 100411
+    },
+    "chatcmpl-7856f07df8fd12aa24a64c9d0a746cff": {
+      "path": "fe978fb86691c77a8948752228f5cac6f82624b21a84870e0bdcab16b7f623af.u32",
+      "sha256": "ba79077d79d64309d764d09180cef268ceaf19f1688103726bd67b608f0ae1ac",
+      "tokens": 109290
+    },
+    "chatcmpl-d582dfcee48a30303a0395540437cf13": {
+      "path": "e5b6646b5f294ec41625b25d45e4c256456f7a7bd45577b8e993f0cbcc367dea.u32",
+      "sha256": "883387f17afeb3caf92157e70745dc5d3442a539e1837961734adabdaf009db6",
+      "tokens": 104506
+    },
+    "chatcmpl-ac3ede6bbd44ba57e120cdc46f10e852": {
+      "path": "fa94a8179d6ebf733d2874d6a067a36c2015ddb2e283d4d83c26b7534120d72d.u32",
+      "sha256": "c3403b7dd1a85dfca5ce8a2c16326bdcc6ee36b6e98f01f93bec8240d205e1ca",
+      "tokens": 116442
+    },
+    "chatcmpl-6865a6ea7aa2095e3fbe508591fbe804": {
+      "path": "b0d0d7b5c9757be72252b03b933a6f1f097920d031ce070c6dfbcfd075d965d9.u32",
+      "sha256": "c7cda1c9edfb1e503632d88fb427f7a0340d81f70102e7e4894357f9c1f69570",
+      "tokens": 114974
+    },
+    "chatcmpl-29b4a451078876339e62040d322a9d23": {
+      "path": "6bc181512e581e2bfb0ecee00f1faf2c89137f07fd4e7eda229ae5d814c92d16.u32",
+      "sha256": "5874cb3a65e9336e0b543f4a6f88a72c493e0f57e68e02121b7ada9638648471",
+      "tokens": 108907
+    },
+    "chatcmpl-1a098389770e3b1efe210a59e127e38f": {
+      "path": "301c7fa1401b1f5cb8e8654fca79087eee86b794047975e9cb62586311fd9df1.u32",
+      "sha256": "e58f128d9207f3f03f1c002436abad1cfa45d33f23f5db3274b825ffa6da9ee1",
+      "tokens": 109797
+    },
+    "chatcmpl-b68981c193d0f72e14333896a9b07b87": {
+      "path": "0d73b9cd9d77e27eb6c56417f5876569520bc185e3953b001b3801beafa865a9.u32",
+      "sha256": "3ad0c6af6effad1357afd4bd1bb8772a102074835e49db21c4752e4c720182f4",
+      "tokens": 100652
+    },
+    "chatcmpl-e1a45e742f829a462e8106d6d163a028": {
+      "path": "b6f3a0628ad163575500f1503f55f8dd3fb333b0d23e99149a759d99ebd98040.u32",
+      "sha256": "89bd67856f20635987a4b837118727a28c8c3d931ed9fce9d8c05f490e899314",
+      "tokens": 116435
+    },
+    "chatcmpl-f684289ac7793989ea9defb117dd12b1": {
+      "path": "92b1c3ee57e5f51c829546bae0beb15a32a28eb8d70b2ca206248d6aadac043c.u32",
+      "sha256": "2cfad3dc57dadc8e8b7ff77235aed2314de3b927feba71e3606a900255653d51",
+      "tokens": 104865
+    },
+    "chatcmpl-8deb5690918729d6cb1f2405a2a2b9eb": {
+      "path": "f94af6a1cc865d66cd913079b6a04e9bc76262e05d8882652a85a3531944ec15.u32",
+      "sha256": "f4314238fca8ab0d9c1eabb9af4cf04625b2d5a71567e5de506a7a4d22989459",
+      "tokens": 112290
+    },
+    "chatcmpl-0e95e19d7a3078f7951aa6b309c65494": {
+      "path": "3fb7f7d0e390edc151e81a25f8d35472a0d7c01812aec513009f0d57020b3acf.u32",
+      "sha256": "9d85900c0b3dd88c875eb1df15187564ab9be983fdf2848f06eac1c115b75670",
+      "tokens": 108524
+    },
+    "chatcmpl-91f718649e1aec7a616c6458d47df4e4": {
+      "path": "9d03eb9551d6fc7e4c17704b41a004a78b3516c9389f92b7d39377021fdcb9b8.u32",
+      "sha256": "d98139a85a1a99c11fc85d4c3efbee3697ebd5856c6a940e1e09dbef7cec1a31",
+      "tokens": 104602
+    },
+    "chatcmpl-8d88c9ac8107061fdd9e20e684ac5925": {
+      "path": "27150325efb5994750d2aaf76467e57b8e985d14d76e4d41b4a44d25ba81ce9d.u32",
+      "sha256": "e5d398247cc15a9334d73c3ae9cb0bca8b67246ed8582d563085c2f7b6c79037",
+      "tokens": 117524
+    },
+    "chatcmpl-26acb46cdfda6111fb0c3c8755c37c52": {
+      "path": "743cbd8be580639e1ed95008b1b13cf512bb53a5a2773eac0f24ce9ee025ec19.u32",
+      "sha256": "cdb35021b5a7c1ed6c577cc331f210b60dc97e65f9e11b2c8188cb8de92cfee8",
+      "tokens": 107147
+    },
+    "chatcmpl-f4a577d50f011ef3aad10f2ec11ddb0c": {
+      "path": "383bf7eac212858ac20e1f1c46f22ee6be440466494ef4d8203d1bd1d89de87b.u32",
+      "sha256": "40705bd77896c1c4ee3031c13638a57a91a54801c546acf4f75160ccecc6b7a6",
+      "tokens": 104428
+    },
+    "chatcmpl-920d67405cdd1d2a2a4c2854d890b644": {
+      "path": "37ff110db18d2c2732ec614654fb01a98502a739b1a9f0eb0102bfddbbad4f69.u32",
+      "sha256": "014c4c44c39edd6c21e78805d190eb05aaad96a755e45512bad289f8e1d8e34c",
+      "tokens": 102425
+    },
+    "chatcmpl-0c4b4a0c7b1f81615285e2971dc3b290": {
+      "path": "4c4c31db72af0bbfb7f43bbab852f3d70f31d83418f89a492700047af9b02a72.u32",
+      "sha256": "60c8d7818e41a94b6b3b24a30172f9dbeb48f336e444e84e25277db1e959b240",
+      "tokens": 109553
+    },
+    "chatcmpl-d2213615f6f24ddd360866c798c74e29": {
+      "path": "88ec4ed97134b8114010281a8af61c495a672548ec2d6b633e6eefb4267efb71.u32",
+      "sha256": "c2330845a494132aae866b29eab7314f043e474b40a93debbfa36dc56117faa8",
+      "tokens": 118508
+    },
+    "chatcmpl-7d10e9566a31efad62f4a3102c8bf1f8": {
+      "path": "8bd8d5726ee038fd6ca7894574a7eba640f3d11ee7adfbf411c332169ac8bd0f.u32",
+      "sha256": "6a240b778737a22a6681bfa863a8cd070854ba63b0a98df2adabc1831c021d97",
+      "tokens": 102935
+    },
+    "chatcmpl-dfacebb589a0e1aad9916a1f813b54d4": {
+      "path": "545a540c361489ea4c4629cfdaa38c1fc6549214ef0c7939036ad444f1222473.u32",
+      "sha256": "7be04cf62bb1342c9a0f77c9c6757ff0e43531599aa86eb10b8d9ed757a4e0cb",
+      "tokens": 101713
+    },
+    "chatcmpl-e168d8604c3cde57b205845e6b9e1071": {
+      "path": "e07d8bafd90b945fb1a085af18d9537a523615ba7ceb6e4e5324f1e8a7566348.u32",
+      "sha256": "6d0036c9fdee741dc0a37389ba0c2c58a5e36f852291eddb6316bff3d08a619d",
+      "tokens": 107120
+    },
+    "chatcmpl-c27b62698f7168823829da2cc3e07cf1": {
+      "path": "e03d7cda2eff105c12c30c5ed3657239768302bdb008fe4e76abf952c32263a6.u32",
+      "sha256": "1b7a79a8acf4143569d1c8a0612b5c67fdfd015312a7eb6bf2e49af49f2da20a",
+      "tokens": 105535
+    },
+    "chatcmpl-8355be7aebc7c2d11b5262956776f0a3": {
+      "path": "2ba50550ec4c3a7716d66e0bf7cd7e7629e0cad329e2900ba1ced0adc3ac17f7.u32",
+      "sha256": "ce9ec95d28bb1c16e4280a32b99680ec826326eb66d843ebe39376437f36f0f9",
+      "tokens": 102033
+    },
+    "chatcmpl-b980f784646db76735a27f96ff9233c9": {
+      "path": "9b03897c34602f238b803642671ef8656345c5754d607d6031fc6b65624e0c7e.u32",
+      "sha256": "7737bef490d19d69c2a0482a087976f4a096e05d0305c5174b3f9b91d5f9b5ad",
+      "tokens": 107014
+    },
+    "chatcmpl-9284523187a903cfdcb3e571f6dccdfb": {
+      "path": "d0c0c3eaa612f8b40108d17a1e3130aee5f72abcd972cb7d9935efff86cdc09b.u32",
+      "sha256": "b697be1bcae113105cc85a3fe74f60f791a969b803df4723defcefd25e7c916e",
+      "tokens": 110629
+    }
+  },
+  "loader_summary": {
+    "trajectory_count": 100,
+    "body_prompt_tokens": {
+      "count": 3379,
+      "minimum": 64015,
+      "mean": 87225.759988,
+      "p50": 86610.0,
+      "p95": 111131.0,
+      "p99": 116980.18,
+      "maximum": 121887
+    },
+    "salted_prompt_tokens": {
+      "count": 3379,
+      "minimum": 64067,
+      "mean": 87278.024268,
+      "p50": 86662.0,
+      "p95": 111185.5,
+      "p99": 117032.3,
+      "maximum": 121939
+    },
+    "tokenizer": "/data/anzhenda/glm51-assets/models/GLM-5.1-FP8-12L",
+    "prompt_salt_scope": "trajectory"
+  }
+}

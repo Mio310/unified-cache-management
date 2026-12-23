@@ -1,0 +1,42 @@
+{
+  "ucm_baseline": "8e03c9d85fba6e803fae3824b89444c703066113",
+  "model": "GLM-5.2-FP8-14L",
+  "model_config_sha256": "9acb9774981e4f85dfbd5e259fd7995d297b9f8b90ebc0ad58c2e9638bc95b71",
+  "gpu": "NVIDIA L20X",
+  "tensor_parallel_size": 2,
+  "dram_gib_total": 30,
+  "hbm_kv_gib_per_rank": 4,
+  "posix_gib": 135,
+  "requests_per_group": 3379,
+  "sessions": 100,
+  "rounds_per_group": 1,
+  "concurrencies": [
+    4,
+    1
+  ],
+  "modes": [
+    "direct",
+    "layerwise"
+  ],
+  "policies": [
+    "spli",
+    "clock"
+  ],
+  "block_size": 64,
+  "logical_block_tokens": 256,
+  "max_model_len": 200000,
+  "max_num_batched_tokens": 8192,
+  "max_output_tokens": 1,
+  "seed": 20260725,
+  "temperature": 0,
+  "request_async_prefetch": false,
+  "enforce_eager": true,
+  "linear_backend": "deep_gemm",
+  "dtype": "bfloat16",
+  "kv_cache_dtype": "auto",
+  "versions": {
+    "uc-manager": "1.0.0+spli.3",
+    "vllm": "0.28.0",
+    "torch": "2.13.0"
+  }
+}

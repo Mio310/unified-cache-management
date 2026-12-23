@@ -1,0 +1,66 @@
+[
+  {
+    "group": "c4-direct-spli",
+    "concurrency": 4,
+    "mode": "direct",
+    "policy": "spli",
+    "dram_token_hit_rate": 0.6842953709430789,
+    "dram_full_request_hit_rate": 0.6152707901746078
+  },
+  {
+    "group": "c4-direct-clock",
+    "concurrency": 4,
+    "mode": "direct",
+    "policy": "clock",
+    "dram_token_hit_rate": 0.21025004830849672,
+    "dram_full_request_hit_rate": 0.1186741639538325
+  },
+  {
+    "group": "c4-layerwise-spli",
+    "concurrency": 4,
+    "mode": "layerwise",
+    "policy": "spli",
+    "dram_token_hit_rate": 0.6051029654799394,
+    "dram_full_request_hit_rate": 0.5315182006510802
+  },
+  {
+    "group": "c4-layerwise-clock",
+    "concurrency": 4,
+    "mode": "layerwise",
+    "policy": "clock",
+    "dram_token_hit_rate": 0.06503691298558863,
+    "dram_full_request_hit_rate": 0.05238236164545724
+  },
+  {
+    "group": "c1-direct-spli",
+    "concurrency": 1,
+    "mode": "direct",
+    "policy": "spli",
+    "dram_token_hit_rate": 0.6901223903485358,
+    "dram_full_request_hit_rate": 0.6046167505179048
+  },
+  {
+    "group": "c1-direct-clock",
+    "concurrency": 1,
+    "mode": "direct",
+    "policy": "clock",
+    "dram_token_hit_rate": 0.1750646980917482,
+    "dram_full_request_hit_rate": 0.09707013909440664
+  },
+  {
+    "group": "c1-layerwise-spli",
+    "concurrency": 1,
+    "mode": "layerwise",
+    "policy": "spli",
+    "dram_token_hit_rate": 0.6153805430139737,
+    "dram_full_request_hit_rate": 0.5261911808227286
+  },
+  {
+    "group": "c1-layerwise-clock",
+    "concurrency": 1,
+    "mode": "layerwise",
+    "policy": "clock",
+    "dram_token_hit_rate": 0.06570573199063653,
+    "dram_full_request_hit_rate": 0.05356614382953537
+  }
+]
